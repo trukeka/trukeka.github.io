@@ -1,11 +1,11 @@
 /*
-  Trukeka · app.js · v0.06 · 2026-12-13
+  Trukeka · app.js · v0.07 · 2026-12-13
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
 */
 'use strict';
 
-const VERSION = 'v0.06';
+const VERSION = 'v0.07';
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
@@ -204,7 +204,8 @@ function pantallaEntrar(modo = 'entrar') {
     </form>
     <form id="f-alta" ${modo === 'alta' ? '' : 'hidden'}>
       <label>Nombre de usuario (lo verán los demás)</label><input type="text" name="nombre" maxlength="30" autocomplete="nickname" required>
-      <label>Pueblo</label><input type="text" name="pueblo" maxlength="60" required>
+      <label>Pueblo</label><input type="text" name="pueblo" maxlength="60" list="lista-pueblos" autocomplete="off" required>
+      <datalist id="lista-pueblos"></datalist>
       <label>Email</label><input type="email" name="email" autocomplete="email" required>
       <label>Contraseña (mínimo 6 caracteres)</label><input type="password" name="clave" minlength="6" autocomplete="new-password" required>
       <label>Código de invitación</label><input type="text" name="codigo" placeholder="TK-XXXXXX" autocapitalize="characters">
@@ -215,6 +216,10 @@ function pantallaEntrar(modo = 'entrar') {
     </form>
   </div>`;
   $$('.pestanas button').forEach(b => b.onclick = () => pantallaEntrar(b.dataset.m));
+  sb.rpc('pueblos').then(({ data }) => {
+    const dl = $('#lista-pueblos');
+    if (dl && data) dl.innerHTML = data.map(p => `<option value="${esc(p)}">`).join('');
+  });
   const fe = $('#f-entrar'), fa = $('#f-alta');
   fe.onsubmit = async ev => {
     ev.preventDefault();
@@ -564,6 +569,14 @@ async function pantallaPublicar(id) {
         <label class="check"><input type="checkbox" name="en_plancha" ${a.en_plancha ? 'checked' : ''}> Se devuelve montado en la plancha (forro)</label>
       </div>
       <div id="campos-libro">
+        <label>ISBN (código de barras de la contraportada)</label>
+        <div class="fila">
+          <input type="text" id="isbn" inputmode="numeric" placeholder="978…" class="crece">
+          <button type="button" class="boton secundario peque" id="b-isbn-foto">Escanear</button>
+          <button type="button" class="boton discreto peque" id="b-isbn">Buscar</button>
+        </div>
+        <input type="file" id="isbn-camara" accept="image/*" capture="environment" hidden>
+        <p class="ayuda" id="isbn-ayuda">Rellena título, autor, editorial e idioma automáticamente.</p>
         <label>Autor</label><input type="text" name="autor" value="${esc(a.autor || '')}">
         <label>Editorial</label><input type="text" name="editorial" value="${esc(a.editorial || '')}">
         <label>Idioma</label>${sel('idioma', ['Castellano', 'Euskera', 'Catalán', 'Gallego', 'Inglés', 'Francés', 'Otro'], a.idioma)}
@@ -583,6 +596,39 @@ async function pantallaPublicar(id) {
     $('#campos-puzzle').hidden = cat !== 'puzzle'; $('#campos-libro').hidden = cat !== 'libro';
   };
   $$('input[name=categoria]', f).forEach(r => r.onchange = verCampos); verCampos();
+  const ayudaIsbn = t => { $('#isbn-ayuda').textContent = t; };
+  const buscarIsbn = async () => {
+    const isbn = $('#isbn').value.replace(/[^0-9Xx]/g, '');
+    if (isbn.length !== 10 && isbn.length !== 13) { ayudaIsbn('El ISBN tiene 10 o 13 cifras.'); return; }
+    ayudaIsbn('Buscando…');
+    try {
+      const d = await datosLibro(isbn);
+      if (!d) { ayudaIsbn('No lo encuentro. Rellena los datos a mano.'); return; }
+      if (d.titulo && !f.titulo.value.trim()) f.titulo.value = d.titulo;
+      if (d.autor) f.autor.value = d.autor;
+      if (d.editorial) f.editorial.value = d.editorial;
+      if (d.idioma) f.idioma.value = d.idioma;
+      ayudaIsbn('Datos rellenados. Revísalos antes de publicar.');
+    } catch (e) { ayudaIsbn('No se pudo buscar ahora. Rellena los datos a mano.'); }
+  };
+  $('#b-isbn').onclick = buscarIsbn;
+  $('#b-isbn-foto').onclick = () => {
+    if (!('BarcodeDetector' in window)) { ayudaIsbn('Este móvil no lee códigos de barras desde la app; escribe el ISBN y pulsa Buscar.'); $('#isbn').focus(); return; }
+    $('#isbn-camara').click();
+  };
+  $('#isbn-camara').onchange = async ev => {
+    const ar = ev.target.files[0]; ev.target.value = '';
+    if (!ar) return;
+    ayudaIsbn('Leyendo el código…');
+    try {
+      const bmp = await createImageBitmap(ar);
+      const cods = await new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'upc_a'] }).detect(bmp);
+      const c = cods.find(x => /^97[89]/.test(x.rawValue)) || cods[0];
+      if (!c) { ayudaIsbn('No veo el código. Haz la foto más cerca y recta, o escribe el ISBN.'); return; }
+      $('#isbn').value = c.rawValue;
+      buscarIsbn();
+    } catch (e) { ayudaIsbn('No se pudo leer. Escribe el ISBN y pulsa Buscar.'); }
+  };
   const pintarFotos = () => {
     $('#fotos').innerHTML = fotos.map((u, i) => `<div class="mini"><img src="${esc(u)}" alt=""><button type="button" data-q="${i}" aria-label="Quitar">×</button></div>`).join('');
     $$('[data-q]').forEach(b => b.onclick = () => { fotos.splice(+b.dataset.q, 1); pintarFotos(); });
@@ -628,6 +674,29 @@ async function pantallaPublicar(id) {
       location.hash = '#/articulo/' + nuevo;
     } catch (e) { err.textContent = traducir(e.message); err.hidden = false; }
     finally { btn.disabled = false; }
+  };
+}
+
+// Busca un libro por ISBN en Google Books y, si no está, en Open Library (ambos gratis)
+const IDIOMAS = { es: 'Castellano', spa: 'Castellano', eu: 'Euskera', baq: 'Euskera', eus: 'Euskera', ca: 'Catalán', cat: 'Catalán',
+  gl: 'Gallego', glg: 'Gallego', en: 'Inglés', eng: 'Inglés', fr: 'Francés', fre: 'Francés', fra: 'Francés' };
+async function datosLibro(isbn) {
+  try {
+    const r = await fetch('https://www.googleapis.com/books/v1/volumes?q=isbn:' + isbn);
+    const j = await r.json();
+    const v = j.items && j.items[0] && j.items[0].volumeInfo;
+    if (v) return {
+      titulo: [v.title, v.subtitle].filter(Boolean).join(': '), autor: (v.authors || []).join(', '),
+      editorial: v.publisher || '', idioma: v.language ? (IDIOMAS[v.language] || 'Otro') : '',
+    };
+  } catch (e) { /* probamos la otra */ }
+  const r = await fetch(`https://openlibrary.org/api/books?bibkeys=ISBN:${isbn}&format=json&jscmd=data`);
+  const j = await r.json();
+  const v = j['ISBN:' + isbn];
+  if (!v) return null;
+  return {
+    titulo: v.title || '', autor: (v.authors || []).map(x => x.name).join(', '),
+    editorial: (v.publishers || []).map(x => x.name).join(', '), idioma: '',
   };
 }
 
