@@ -1,0 +1,58 @@
+<!--
+  Trukeka · index.html · v0.01 · 2026-12-13
+  Explicación: página única de la app Trukeka (PWA). Carga estilos, configuración,
+  el cliente de Supabase y app.js, que pinta cada pantalla.
+-->
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Trukeka</title>
+  <meta name="description" content="Préstamo de puzzles y libros entre vecinos">
+  <meta name="theme-color" content="#F5F3EE">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="iconos/icono-192.png">
+  <link rel="apple-touch-icon" href="iconos/icono-180.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Trukeka">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
+  <link rel="stylesheet" href="estilos.css">
+</head>
+<body>
+  <header id="cabecera" hidden>
+    <a href="#/catalogo" class="marca">Trukeka</a>
+    <a href="#/cuenta" id="creditos" class="pildora" title="Créditos libres">—</a>
+    <a href="#/avisos" id="campana" class="icono-boton" aria-label="Avisos">
+      <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M12 22a2.5 2.5 0 0 0 2.4-2h-4.8A2.5 2.5 0 0 0 12 22Zm7-6V11a7 7 0 0 0-5.5-6.8V3.5a1.5 1.5 0 0 0-3 0v.7A7 7 0 0 0 5 11v5l-2 2v1h18v-1Z" fill="currentColor"/></svg>
+      <span class="globo" id="globo-avisos" hidden></span>
+    </a>
+  </header>
+
+  <main id="vista" aria-live="polite"></main>
+
+  <nav id="barra" hidden>
+    <a href="#/catalogo" data-tab="catalogo">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      <span>Catálogo</span></a>
+    <a href="#/prestamos" data-tab="prestamos">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h13l-3-3M20 16H7l3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      <span>Préstamos</span><span class="globo" id="globo-prestamos" hidden></span></a>
+    <a href="#/publicar" data-tab="publicar">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      <span>Publicar</span></a>
+    <a href="#/bandeja" data-tab="bandeja">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H8l-4 4z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+      <span>Bandeja</span><span class="globo" id="globo-bandeja" hidden></span></a>
+    <a href="#/cuenta" data-tab="cuenta">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M4 21c1.5-4 4.5-6 8-6s6.5 2 8 6" fill="none" stroke="currentColor" stroke-width="1.8"/></svg>
+      <span>Perfil</span></a>
+  </nav>
+
+  <div id="aviso-flotante" role="status" hidden></div>
+
+  <script src="config.js"></script>
+  <script src="vendor/supabase.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

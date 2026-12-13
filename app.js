@@ -1,0 +1,979 @@
+/*
+  Trukeka · app.js · v0.01 · 2026-12-13
+  Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
+  préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
+*/
+'use strict';
+
+const VERSION = 'v0.01';
+const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
+});
+
+const E = {
+  yo: null,          // perfil del usuario
+  sesion: null,
+  canal: null,       // canal de tiempo real
+  chatAbierto: null, // id de la conversación en pantalla
+  instalar: null,    // evento beforeinstallprompt
+};
+
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const vista = $('#vista');
+
+/* ---------- utilidades ---------- */
+function esc(t) {
+  return String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function aviso(texto, ms = 3200) {
+  const el = $('#aviso-flotante');
+  el.textContent = texto; el.hidden = false;
+  clearTimeout(aviso.t); aviso.t = setTimeout(() => { el.hidden = true; }, ms);
+}
+function fallo(e) {
+  console.error(e);
+  const m = (e && (e.message || e.error_description)) || 'Algo ha fallado';
+  aviso(traducir(m), 4500);
+}
+function traducir(m) {
+  if (/Invalid login credentials/i.test(m)) return 'Email o contraseña incorrectos';
+  if (/User already registered/i.test(m)) return 'Ese email ya tiene cuenta';
+  if (/Password should be at least/i.test(m)) return 'La contraseña debe tener al menos 6 caracteres';
+  if (/Email not confirmed/i.test(m)) return 'Falta confirmar el email (revisa tu correo)';
+  if (/Failed to fetch|NetworkError/i.test(m)) return 'Sin conexión. Prueba de nuevo en un momento';
+  return m;
+}
+async function rpc(nombre, args) {
+  const { data, error } = await sb.rpc(nombre, args);
+  if (error) throw error;
+  return data;
+}
+async function q(promesa) {
+  const { data, error } = await promesa;
+  if (error) throw error;
+  return data;
+}
+function fecha(d) {
+  if (!d) return '';
+  const x = new Date(d.length === 10 ? d + 'T12:00:00' : d);
+  return x.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+}
+function fechaHora(d) {
+  const x = new Date(d), hoy = new Date();
+  const mismoDia = x.toDateString() === hoy.toDateString();
+  return mismoDia ? x.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })
+                  : x.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' }) + ' ' + x.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
+}
+function diasHasta(d) {
+  const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
+  return Math.round((new Date(d + 'T00:00:00') - hoy) / 86400000);
+}
+const NOMBRE_OP = { prestamo: 'Préstamo', cesion: 'Cesión', intercambio: 'Intercambio' };
+const NOMBRE_ESTADO = { disponible: 'Disponible', reservado: 'Reservado', prestado: 'Prestado', pausado: 'Pausado', retirado: 'Retirado' };
+const ESTADO_OP = { pedida: 'Pedida', reservada: 'Reservada', en_curso: 'En curso', cerrada: 'Cerrada', no_devuelto: 'No devuelto', cancelada: 'Cancelada', rechazada: 'Rechazada', caducada: 'Caducada' };
+function badge(estado) { return `<span class="estado ${esc(estado)}">${esc(NOMBRE_ESTADO[estado] || estado)}</span>`; }
+function estrellas(a) {
+  if (!a.estrellas_n) return '';
+  return `★ ${(a.estrellas_suma / a.estrellas_n).toFixed(1).replace('.', ',')}`;
+}
+function foto(a) { return (a && a.fotos && a.fotos[0]) || ''; }
+function cargando() { vista.innerHTML = '<p class="vacio">Cargando…</p>'; }
+const ICONO_CORAZON = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z" fill="currentColor"/></svg>';
+
+/* ---------- arranque ---------- */
+window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); E.instalar = e; });
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
+
+sb.auth.onAuthStateChange((evento, sesion) => {
+  const antes = E.sesion?.user?.id;
+  E.sesion = sesion;
+  if (evento === 'PASSWORD_RECOVERY') { location.hash = '#/nueva-clave'; return; }
+  if ((sesion?.user?.id || null) !== (antes || null)) setTimeout(iniciar, 0);
+});
+
+async function iniciar() {
+  const { data: { session } } = await sb.auth.getSession();
+  E.sesion = session;
+  if (!session) {
+    E.yo = null; pararTiempoReal();
+    $('#cabecera').hidden = true; $('#barra').hidden = true;
+    if (location.hash === '#/nueva-clave') return pantallaNuevaClave();
+    return pantallaEntrar();
+  }
+  try {
+    E.yo = await q(sb.from('perfiles').select('*').eq('id', session.user.id).single());
+  } catch (e) {
+    fallo(e); return pantallaEntrar();
+  }
+  $('#cabecera').hidden = false; $('#barra').hidden = false;
+  pintarCreditos();
+  arrancarTiempoReal();
+  refrescarGlobos();
+  enrutar();
+}
+
+async function recargarYo() {
+  E.yo = await q(sb.from('perfiles').select('*').eq('id', E.yo.id).single());
+  pintarCreditos();
+}
+function pintarCreditos() {
+  const libres = E.yo.creditos - E.yo.retenidos;
+  $('#creditos').textContent = `${libres} crédito${libres === 1 ? '' : 's'}`;
+}
+
+/* ---------- tiempo real y globos ---------- */
+function arrancarTiempoReal() {
+  pararTiempoReal();
+  E.canal = sb.channel('trukeka-' + E.yo.id)
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'avisos', filter: 'usuario=eq.' + E.yo.id }, p => {
+      aviso(p.new.texto);
+      refrescarGlobos();
+      recargarYo().catch(() => {});
+      const r = ruta();
+      if (r[0] === 'prestamos') pantallaPrestamos();
+    })
+    .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'mensajes' }, p => {
+      const m = p.new;
+      if (E.chatAbierto && m.conversacion === E.chatAbierto) {
+        pintarMensaje(m, true);
+        rpc('marcar_leidos', { p_conv: E.chatAbierto }).catch(() => {});
+      } else {
+        refrescarGlobos();
+        if (ruta()[0] === 'bandeja') pantallaBandeja();
+      }
+    })
+    .subscribe();
+}
+function pararTiempoReal() {
+  if (E.canal) { sb.removeChannel(E.canal); E.canal = null; }
+}
+async function refrescarGlobos() {
+  if (!E.yo) return;
+  try {
+    const [{ count: avisos }, bandeja, pendientes] = await Promise.all([
+      sb.from('avisos').select('id', { count: 'exact', head: true }).eq('usuario', E.yo.id).eq('leido', false),
+      rpc('bandeja'),
+      q(sb.from('operaciones').select('id', { count: 'exact' }).eq('dueno', E.yo.id).eq('estado', 'pedida')),
+    ]);
+    ponerGlobo('#globo-avisos', avisos || 0);
+    ponerGlobo('#globo-bandeja', (bandeja || []).reduce((s, c) => s + Number(c.no_leidos || 0), 0));
+    ponerGlobo('#globo-prestamos', (pendientes || []).length);
+  } catch (e) { console.warn(e); }
+}
+function ponerGlobo(sel, n) {
+  const el = $(sel); el.hidden = !n; el.textContent = n > 9 ? '9+' : n;
+}
+
+/* ---------- enrutado ---------- */
+function ruta() { return (location.hash.replace(/^#\/?/, '') || 'catalogo').split('/'); }
+window.addEventListener('hashchange', () => { if (E.yo) enrutar(); else if (location.hash === '#/nueva-clave') pantallaNuevaClave(); });
+
+function enrutar() {
+  const [r, id] = ruta();
+  E.chatAbierto = null;
+  $$('#barra a').forEach(a => a.classList.toggle('activa', a.dataset.tab === r || (r === 'articulo' && a.dataset.tab === 'catalogo') || (r === 'chat' && a.dataset.tab === 'bandeja')));
+  window.scrollTo(0, 0);
+  const pantallas = {
+    catalogo: pantallaCatalogo, articulo: () => pantallaArticulo(id), publicar: () => pantallaPublicar(null),
+    editar: () => pantallaPublicar(id), prestamos: pantallaPrestamos, bandeja: pantallaBandeja,
+    chat: () => pantallaChat(id), avisos: pantallaAvisos, perfil: () => pantallaPerfil(id),
+    cuenta: pantallaCuenta, 'nueva-clave': pantallaNuevaClave,
+  };
+  (pantallas[r] || pantallaCatalogo)().catch(fallo);
+}
+
+/* ---------- entrar / registro ---------- */
+function pantallaEntrar(modo = 'entrar') {
+  vista.innerHTML = `
+  <div class="entrar">
+    <div class="logo">Trukeka</div>
+    <p class="tenue">Puzzles y libros que pasan de mano en mano entre vecinos.</p>
+    <div class="pestanas">
+      <button data-m="entrar" class="${modo === 'entrar' ? 'activa' : ''}">Entrar</button>
+      <button data-m="alta" class="${modo === 'alta' ? 'activa' : ''}">Crear cuenta</button>
+    </div>
+    <form id="f-entrar" ${modo === 'entrar' ? '' : 'hidden'}>
+      <label>Email</label><input type="email" name="email" autocomplete="email" required>
+      <label>Contraseña</label><input type="password" name="clave" autocomplete="current-password" required>
+      <p class="error" hidden></p>
+      <div class="botones"><button class="boton ancho">Entrar</button></div>
+      <p class="ayuda"><a href="#" id="olvido">He olvidado la contraseña</a></p>
+    </form>
+    <form id="f-alta" ${modo === 'alta' ? '' : 'hidden'}>
+      <label>Nombre de usuario (lo verán los demás)</label><input type="text" name="nombre" maxlength="30" autocomplete="nickname" required>
+      <label>Pueblo</label><input type="text" name="pueblo" maxlength="60" required>
+      <label>Email</label><input type="email" name="email" autocomplete="email" required>
+      <label>Contraseña (mínimo 6 caracteres)</label><input type="password" name="clave" minlength="6" autocomplete="new-password" required>
+      <label>Código de invitación</label><input type="text" name="codigo" placeholder="TK-XXXXXX" autocapitalize="characters">
+      <p class="ayuda">Te lo da un vecino que ya usa Trukeka, desde su Perfil.</p>
+      <p class="error" hidden></p>
+      <div class="botones"><button class="boton ancho">Crear cuenta</button></div>
+      <p class="ayuda">Al entrar recibes 3 créditos. Pedir algo retiene 1 crédito como fianza hasta que lo devuelves; prestar te hace ganar créditos.</p>
+    </form>
+  </div>`;
+  $$('.pestanas button').forEach(b => b.onclick = () => pantallaEntrar(b.dataset.m));
+  const fe = $('#f-entrar'), fa = $('#f-alta');
+  fe.onsubmit = async ev => {
+    ev.preventDefault();
+    const err = $('.error', fe), btn = $('button', fe);
+    err.hidden = true; btn.disabled = true;
+    const { error } = await sb.auth.signInWithPassword({ email: fe.email.value.trim(), password: fe.clave.value });
+    btn.disabled = false;
+    if (error) { err.textContent = traducir(error.message); err.hidden = false; }
+  };
+  $('#olvido').onclick = async ev => {
+    ev.preventDefault();
+    const email = fe.email.value.trim();
+    if (!email) { aviso('Escribe tu email arriba y vuelve a pulsar'); return; }
+    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname + '#/nueva-clave' });
+    if (error) fallo(error); else aviso('Si el email existe, te llegará un enlace para cambiar la contraseña', 5000);
+  };
+  fa.onsubmit = async ev => {
+    ev.preventDefault();
+    const err = $('.error', fa), btn = $('button', fa);
+    err.hidden = true; btn.disabled = true;
+    try {
+      const nombre = fa.nombre.value.trim(), codigo = fa.codigo.value.trim().toUpperCase();
+      const problema = await rpc('comprobar_alta', { p_nombre: nombre, p_codigo: codigo });
+      if (problema) throw new Error(problema);
+      const { data, error } = await sb.auth.signUp({
+        email: fa.email.value.trim(), password: fa.clave.value,
+        options: { data: { nombre, pueblo: fa.pueblo.value.trim(), codigo }, emailRedirectTo: location.origin + location.pathname },
+      });
+      if (error) throw error;
+      if (!data.session) {
+        vista.innerHTML = `<div class="entrar"><div class="logo">Trukeka</div><div class="tarjeta"><p>Cuenta creada. Revisa tu correo y pulsa el enlace para confirmarla; después entra con tu email y contraseña.</p></div><button class="boton ancho" onclick="location.reload()">Volver</button></div>`;
+      }
+    } catch (e) {
+      err.textContent = traducir(e.message || String(e)); err.hidden = false;
+    } finally { btn.disabled = false; }
+  };
+}
+
+async function pantallaNuevaClave() {
+  vista.innerHTML = `
+  <div class="entrar">
+    <div class="logo">Trukeka</div>
+    <form id="f-clave">
+      <label>Nueva contraseña</label><input type="password" name="clave" minlength="6" autocomplete="new-password" required>
+      <div class="botones"><button class="boton ancho">Guardar</button></div>
+    </form>
+  </div>`;
+  $('#f-clave').onsubmit = async ev => {
+    ev.preventDefault();
+    const { error } = await sb.auth.updateUser({ password: ev.target.clave.value });
+    if (error) return fallo(error);
+    aviso('Contraseña cambiada');
+    location.hash = '#/catalogo'; iniciar();
+  };
+}
+
+/* ---------- catálogo ---------- */
+const filtros = { texto: '', categoria: '', estado: '', operacion: '', piezas: '' };
+let cacheCatalogo = null;
+
+async function pantallaCatalogo() {
+  vista.innerHTML = `
+    <input type="search" id="buscar" placeholder="Buscar título, marca o autor" value="${esc(filtros.texto)}">
+    <div class="filtros">
+      <select id="f-cat"><option value="">Todo</option><option value="puzzle">Puzzles</option><option value="libro">Libros</option></select>
+      <select id="f-est"><option value="">Cualquier estado</option><option value="disponible">Disponibles</option><option value="reservado">Reservados</option><option value="prestado">Prestados</option></select>
+      <select id="f-op"><option value="">Cualquier operación</option><option value="prestamo">Préstamo</option><option value="cesion">Cesión</option><option value="intercambio">Intercambio</option></select>
+      <select id="f-pz"><option value="">Piezas</option><option value="0-499">Menos de 500</option><option value="500-1000">500 a 1000</option><option value="1001-99999">Más de 1000</option></select>
+      <select id="f-fav"><option value="">Todos</option><option value="fav">Mis favoritos</option></select>
+    </div>
+    <div id="lista" class="rejilla"><p class="vacio">Cargando…</p></div>`;
+  $('#f-cat').value = filtros.categoria; $('#f-est').value = filtros.estado;
+  $('#f-op').value = filtros.operacion; $('#f-pz').value = filtros.piezas; $('#f-fav').value = filtros.fav || '';
+  const cambia = () => {
+    filtros.texto = $('#buscar').value.trim(); filtros.categoria = $('#f-cat').value; filtros.estado = $('#f-est').value;
+    filtros.operacion = $('#f-op').value; filtros.piezas = $('#f-pz').value; filtros.fav = $('#f-fav').value;
+    pintarCatalogo();
+  };
+  $('#buscar').oninput = cambia; $$('.filtros select').forEach(s => s.onchange = cambia);
+
+  const [articulos, favs, anuncios] = await Promise.all([
+    q(sb.from('articulos').select('*, dueno_p:perfiles!articulos_dueno_fkey(nombre)').in('estado', ['disponible', 'reservado', 'prestado']).order('creado', { ascending: false }).limit(1000)),
+    q(sb.from('favoritos').select('articulo').eq('usuario', E.yo.id)),
+    q(sb.from('anuncios').select('*')).catch(() => []),
+  ]);
+  cacheCatalogo = { articulos, favs: new Set(favs.map(f => f.articulo)), anuncios };
+  pintarCatalogo();
+}
+
+function pintarCatalogo() {
+  if (!cacheCatalogo) return;
+  const { articulos, favs, anuncios } = cacheCatalogo;
+  const t = filtros.texto.toLowerCase();
+  const lista = articulos.filter(a => {
+    if (filtros.categoria && a.categoria !== filtros.categoria) return false;
+    if (filtros.estado && a.estado !== filtros.estado) return false;
+    if (filtros.operacion && !a.operaciones.includes(filtros.operacion)) return false;
+    if (filtros.fav && !favs.has(a.id)) return false;
+    if (filtros.piezas) {
+      const [min, max] = filtros.piezas.split('-').map(Number);
+      if (a.categoria !== 'puzzle' || !a.piezas || a.piezas < min || a.piezas > max) return false;
+    }
+    if (t && ![a.titulo, a.marca, a.autor, a.descripcion].some(x => (x || '').toLowerCase().includes(t))) return false;
+    return true;
+  });
+  const cont = $('#lista');
+  if (!cont) return;
+  if (!lista.length) {
+    cont.innerHTML = `<p class="vacio" style="grid-column:1/-1">${articulos.length ? 'Nada con esos filtros.' : 'Aún no hay artículos. ¡Publica el primero!'}</p>`;
+    return;
+  }
+  let html = '';
+  lista.forEach((a, i) => {
+    if (i > 0 && i % 10 === 0 && anuncios.length) {
+      const an = anuncios[(i / 10 - 1) % anuncios.length];
+      html += `<a class="articulo anuncio" ${an.enlace ? `href="${esc(an.enlace)}" target="_blank" rel="noopener"` : ''}>
+        <div class="foto">${an.imagen ? `<img src="${esc(an.imagen)}" alt="" loading="lazy">` : esc(an.comercio)}</div>
+        <div class="cuerpo"><div class="etiqueta">Comercio colaborador</div><div class="titulo">${esc(an.comercio)}</div><div class="meta">${esc(an.texto)}</div></div></a>`;
+    }
+    const mio = a.dueno === E.yo.id;
+    html += `<a class="articulo" href="#/articulo/${a.id}">
+      <div class="foto">${foto(a) ? `<img src="${esc(foto(a))}" alt="" loading="lazy">` : (a.categoria === 'puzzle' ? 'Puzzle' : 'Libro')}</div>
+      ${mio ? '' : `<button class="corazon ${favs.has(a.id) ? 'si' : ''}" data-fav="${a.id}" aria-label="Favorito">${ICONO_CORAZON}</button>`}
+      <div class="cuerpo">
+        <div class="titulo">${esc(a.titulo)}</div>
+        <div class="meta">${badge(a.estado)} ${a.categoria === 'puzzle' && a.piezas ? `· ${a.piezas} pzs` : ''} ${estrellas(a) ? '· ' + estrellas(a) : ''}</div>
+        <div class="meta">${a.veces_prestado ? `Prestado ${a.veces_prestado} ${a.veces_prestado === 1 ? 'vez' : 'veces'} · ` : ''}${mio ? 'Tuyo' : esc(a.dueno_p?.nombre || '')}</div>
+      </div></a>`;
+  });
+  cont.innerHTML = html;
+  $$('[data-fav]', cont).forEach(b => b.onclick = async ev => {
+    ev.preventDefault(); ev.stopPropagation();
+    const id = b.dataset.fav;
+    try {
+      await alternarFavorito(id, favs.has(id));
+      if (favs.has(id)) favs.delete(id); else favs.add(id);
+      b.classList.toggle('si', favs.has(id));
+    } catch (e) { fallo(e); }
+  });
+}
+
+async function alternarFavorito(id, quitar) {
+  if (quitar) await q(sb.from('favoritos').delete().eq('usuario', E.yo.id).eq('articulo', id));
+  else await q(sb.from('favoritos').insert({ usuario: E.yo.id, articulo: id }));
+}
+
+/* ---------- ficha del artículo ---------- */
+async function pantallaArticulo(id) {
+  cargando();
+  const [a, ops, props, vals, esperas, fav] = await Promise.all([
+    q(sb.from('articulos').select('*, dueno_p:perfiles!articulos_dueno_fkey(id,nombre,pueblo,positivos,negativos)').eq('id', id).maybeSingle()),
+    q(sb.from('operaciones').select('*, rec:perfiles!operaciones_receptor_fkey(nombre), due:perfiles!operaciones_dueno_fkey(nombre)').eq('articulo', id).order('pedida_en', { ascending: false })),
+    q(sb.from('propietarios').select('*, u:perfiles(nombre)').eq('articulo', id).order('desde')),
+    q(sb.from('val_articulos').select('*, u:perfiles(nombre)').eq('articulo', id).order('creado', { ascending: false })),
+    q(sb.from('espera').select('usuario, creado, prioridad_hasta').eq('articulo', id).order('creado')),
+    q(sb.from('favoritos').select('articulo').eq('usuario', E.yo.id).eq('articulo', id)),
+  ]);
+  if (!a) { vista.innerHTML = '<p class="vacio">Este artículo ya no existe.</p>'; return; }
+  const mio = a.dueno === E.yo.id;
+  const esFav = fav.length > 0;
+  const enEspera = esperas.some(e => e.usuario === E.yo.id);
+  const posEspera = esperas.findIndex(e => e.usuario === E.yo.id) + 1;
+  const activa = ops.find(o => ['reservada', 'en_curso'].includes(o.estado));
+  const miPeticion = ops.find(o => o.receptor === E.yo.id && ['pedida', 'reservada', 'en_curso'].includes(o.estado));
+  const libres = E.yo.creditos - E.yo.retenidos;
+  const prioridadOtro = esperas.some(e => e.usuario !== E.yo.id && e.prioridad_hasta && new Date(e.prioridad_hasta) > new Date());
+
+  let datos = `<dl class="datos">`;
+  if (a.categoria === 'puzzle') {
+    if (a.marca) datos += `<dt>Marca</dt><dd>${esc(a.marca)}</dd>`;
+    if (a.piezas) datos += `<dt>Piezas</dt><dd>${a.piezas}</dd>`;
+    if (a.estado_puzzle) datos += `<dt>Puzzle</dt><dd>${esc(a.estado_puzzle)}</dd>`;
+    if (a.estado_caja) datos += `<dt>Caja</dt><dd>${esc(a.estado_caja)}</dd>`;
+    datos += `<dt>Piezas completas</dt><dd>${a.faltan_piezas ? 'Faltan piezas' : 'Sí'}</dd>`;
+    if (a.en_plancha) datos += `<dt>Devolución</dt><dd>Se devuelve montado en la plancha (forro)</dd>`;
+  } else {
+    if (a.autor) datos += `<dt>Autor</dt><dd>${esc(a.autor)}</dd>`;
+    if (a.editorial) datos += `<dt>Editorial</dt><dd>${esc(a.editorial)}</dd>`;
+    if (a.idioma) datos += `<dt>Idioma</dt><dd>${esc(a.idioma)}</dd>`;
+    if (a.estado_libro) datos += `<dt>Estado</dt><dd>${esc(a.estado_libro)}</dd>`;
+  }
+  datos += `<dt>Prestado</dt><dd>${a.veces_prestado} ${a.veces_prestado === 1 ? 'vez' : 'veces'}</dd>`;
+  if (a.veces_cambiado) datos += `<dt>Cambios de dueño</dt><dd>${a.veces_cambiado}</dd>`;
+  datos += `</dl>`;
+
+  let acciones = '';
+  if (mio) {
+    acciones = `<div class="botones">
+      <a class="boton secundario" href="#/editar/${a.id}">Editar</a>
+      ${a.estado === 'disponible' ? `<button class="boton discreto" data-est="pausado">Pausar</button>` : ''}
+      ${['pausado', 'retirado'].includes(a.estado) ? `<button class="boton discreto" data-est="disponible">Volver a ofrecerlo</button>` : ''}
+      ${['disponible', 'pausado'].includes(a.estado) ? `<button class="boton peligro" data-est="retirado">Retirar</button>` : ''}
+    </div>`;
+    if (activa) acciones += `<p class="ayuda">${activa.estado === 'reservada' ? 'Reservado para' : 'Lo tiene'} ${esc(activa.rec?.nombre)}${activa.vence ? `, vuelve el ${fecha(activa.vence)}` : ''}. Gestiónalo en <a href="#/prestamos">Préstamos</a>.</p>`;
+  } else if (miPeticion) {
+    acciones = `<div class="tarjeta">Tu petición está <b>${ESTADO_OP[miPeticion.estado].toLowerCase()}</b>. <a href="#/prestamos">Ver en Préstamos</a></div>`;
+  } else if (a.estado === 'disponible') {
+    if (prioridadOtro) {
+      acciones = `<p class="ayuda">Otro vecino de la lista de espera tiene prioridad unas horas para pedirlo.</p>`;
+    } else {
+      acciones = `<div class="botones">`;
+      if (a.operaciones.includes('prestamo')) acciones += `<button class="boton" data-pedir="prestamo" ${libres < 1 ? 'disabled' : ''}>Pedir prestado</button>`;
+      if (a.operaciones.includes('cesion')) acciones += `<button class="boton ${a.operaciones.includes('prestamo') ? 'secundario' : ''}" data-pedir="cesion" ${libres < 1 ? 'disabled' : ''}>Pedir para quedármelo</button>`;
+      if (a.operaciones.includes('intercambio')) acciones += `<button class="boton secundario" data-pedir="intercambio">Proponer intercambio</button>`;
+      acciones += `</div>`;
+      if (a.operaciones.includes('prestamo')) acciones += `<p class="ayuda">Préstamo: se retiene 1 crédito como fianza; al devolverlo, pasa al dueño. Plazo de 21 días.</p>`;
+      if (a.operaciones.includes('cesion')) acciones += `<p class="ayuda">Cesión: pasa a ser tuyo y pagas 1 crédito al entregártelo.</p>`;
+      if (a.operaciones.includes('intercambio')) acciones += `<p class="ayuda">Intercambio: ofreces un artículo tuyo; no se mueven créditos.</p>`;
+      if (libres < 1 && !a.operaciones.every(o => o === 'intercambio')) acciones += `<p class="error">No te quedan créditos libres. Presta algo para ganar más.</p>`;
+    }
+  } else if (['reservado', 'prestado'].includes(a.estado)) {
+    acciones = `<div class="botones"><button class="boton ${enEspera ? 'discreto' : ''}" id="b-espera">${enEspera ? `Salir de la lista de espera (vas ${posEspera}º)` : 'Apuntarme a la lista de espera'}</button></div>
+      <p class="ayuda">${activa?.vence ? `Vuelve aproximadamente el ${fecha(activa.vence)}. ` : ''}Al quedar libre, el primero de la lista recibe un aviso y tiene 48 horas de prioridad. ${esperas.length ? `En espera: ${esperas.length}.` : ''}</p>`;
+  } else {
+    acciones = `<p class="ayuda">El dueño lo tiene en pausa ahora mismo.</p>`;
+  }
+
+  const historial = ops.filter(o => ['en_curso', 'cerrada', 'no_devuelto'].includes(o.estado));
+  vista.innerHTML = `
+    <div class="galeria">${a.fotos.length ? a.fotos.map(f => `<img src="${esc(f)}" alt="">`).join('') : `<div class="vacia">Sin foto</div>`}</div>
+    <div class="fila" style="margin-top:.8rem">
+      <h1 class="crece" style="margin:0">${esc(a.titulo)}</h1>
+      ${mio ? '' : `<button class="corazon ${esFav ? 'si' : ''}" id="b-fav" style="position:static" aria-label="Favorito">${ICONO_CORAZON}</button>`}
+    </div>
+    <p>${badge(a.estado)} ${a.operaciones.map(o => `<span class="chip">${NOMBRE_OP[o]}</span>`).join('')} ${estrellas(a) ? `<span class="tenue">${estrellas(a)} (${a.estrellas_n})</span>` : ''}</p>
+    ${acciones}
+    ${a.descripcion ? `<p style="white-space:pre-wrap">${esc(a.descripcion)}</p>` : ''}
+    ${datos}
+    <h2>Dueño</h2>
+    <div class="tarjeta fila">
+      <div class="crece"><a href="#/perfil/${a.dueno}"><b>${esc(a.dueno_p.nombre)}</b></a><br><small>${esc(a.dueno_p.pueblo)} · ${a.dueno_p.positivos} 👍 · ${a.dueno_p.negativos} 👎</small></div>
+      ${mio ? '' : `<button class="boton secundario peque" id="b-escribir">Escribir</button>`}
+    </div>
+    <h2>Valoraciones del artículo</h2>
+    ${vals.length ? `<ul class="lista">${vals.map(v => `<li>${'★'.repeat(v.estrellas)}${'☆'.repeat(5 - v.estrellas)} · <b>${esc(v.u?.nombre)}</b><br>${esc(v.comentario)}</li>`).join('')}</ul>` : '<p class="tenue">Todavía sin valoraciones.</p>'}
+    <h2>Historial</h2>
+    <ul class="lista">
+      ${props.map(p => `<li>Dueño: <b>${esc(p.u?.nombre)}</b> <small>desde ${fecha(p.desde)}${p.hasta ? ' hasta ' + fecha(p.hasta) : ''}</small></li>`).join('')}
+      ${historial.map(o => `<li>${NOMBRE_OP[o.tipo]} a <b>${esc(o.rec?.nombre)}</b> <small>${fecha(o.entregada_en || o.pedida_en)}${o.devuelta_en ? ' → ' + fecha(o.devuelta_en) : ''} · ${ESTADO_OP[o.estado]}${o.completo === false ? ' · faltaban piezas' : ''}${o.nota_devolucion ? ' · ' + esc(o.nota_devolucion) : ''}</small></li>`).join('')}
+    </ul>`;
+
+  $$('[data-est]').forEach(b => b.onclick = async () => {
+    const est = b.dataset.est;
+    if (est === 'retirado' && !confirm('¿Retirar el artículo? Dejará de verse en el catálogo. Puedes volver a ofrecerlo luego.')) return;
+    try { await rpc('cambiar_estado_articulo', { p_id: a.id, p_estado: est }); aviso('Hecho'); pantallaArticulo(a.id); } catch (e) { fallo(e); }
+  });
+  $$('[data-pedir]').forEach(b => b.onclick = () => pedir(a, b.dataset.pedir));
+  const be = $('#b-espera');
+  if (be) be.onclick = async () => {
+    try { await rpc('apuntarse_espera', { p_articulo: a.id, p_apuntar: !enEspera }); aviso(enEspera ? 'Has salido de la lista' : 'Te avisaremos cuando quede libre'); pantallaArticulo(a.id); } catch (e) { fallo(e); }
+  };
+  const bf = $('#b-fav');
+  if (bf) bf.onclick = async () => {
+    try { await alternarFavorito(a.id, esFav); pantallaArticulo(a.id); } catch (e) { fallo(e); }
+  };
+  const bw = $('#b-escribir');
+  if (bw) bw.onclick = async () => {
+    try { const c = await rpc('abrir_conversacion', { p_otro: a.dueno, p_articulo: a.id }); location.hash = '#/chat/' + c; } catch (e) { fallo(e); }
+  };
+}
+
+async function pedir(a, tipo) {
+  let cambio = null;
+  if (tipo === 'intercambio') {
+    const mios = await q(sb.from('articulos').select('id,titulo').eq('dueno', E.yo.id).eq('estado', 'disponible').order('titulo'));
+    if (!mios.length) { aviso('Necesitas tener publicado algún artículo disponible para ofrecerlo a cambio', 4500); return; }
+    cambio = await elegir('¿Qué ofreces a cambio?', mios.map(m => ({ valor: m.id, texto: m.titulo })));
+    if (!cambio) return;
+  } else {
+    const txt = tipo === 'prestamo'
+      ? `Pedir «${a.titulo}» prestado.\nSe retiene 1 crédito como fianza hasta que lo devuelvas.`
+      : `Pedir «${a.titulo}» para quedártelo.\nPagarás 1 crédito cuando te lo entreguen.`;
+    if (!confirm(txt)) return;
+  }
+  try {
+    await rpc('pedir', { p_articulo: a.id, p_tipo: tipo, p_articulo_cambio: cambio });
+    await recargarYo();
+    aviso('Petición enviada. El dueño la verá en sus avisos.');
+    const c = await rpc('abrir_conversacion', { p_otro: a.dueno, p_articulo: a.id }).catch(() => null);
+    location.hash = c ? '#/chat/' + c : '#/prestamos';
+  } catch (e) { fallo(e); }
+}
+
+// pequeño selector en una hoja modal
+function elegir(titulo, opciones) {
+  return new Promise(res => {
+    const capa = document.createElement('div');
+    capa.style.cssText = 'position:fixed;inset:0;background:rgba(46,46,46,.35);z-index:60;display:flex;align-items:flex-end;justify-content:center';
+    capa.innerHTML = `<div class="tarjeta" style="width:100%;max-width:520px;margin:0;border-radius:14px 14px 0 0;max-height:75vh;overflow:auto;padding-bottom:calc(1rem + env(safe-area-inset-bottom))">
+      <h2 style="margin-top:0">${esc(titulo)}</h2>
+      <ul class="lista">${opciones.map((o, i) => `<li><button class="boton discreto ancho" data-i="${i}">${esc(o.texto)}</button></li>`).join('')}</ul>
+      <button class="boton secundario ancho" data-x style="margin-top:.6rem">Cancelar</button></div>`;
+    document.body.appendChild(capa);
+    capa.onclick = ev => {
+      const b = ev.target.closest('button');
+      if (ev.target === capa || (b && b.hasAttribute('data-x'))) { capa.remove(); res(null); }
+      else if (b && b.dataset.i) { capa.remove(); res(opciones[+b.dataset.i].valor); }
+    };
+  });
+}
+
+/* ---------- publicar / editar ---------- */
+async function pantallaPublicar(id) {
+  let a = { categoria: 'puzzle', titulo: '', descripcion: '', fotos: [], operaciones: ['prestamo'], faltan_piezas: false, en_plancha: false };
+  if (id) {
+    a = await q(sb.from('articulos').select('*').eq('id', id).single());
+    if (a.dueno !== E.yo.id) { vista.innerHTML = '<p class="vacio">Solo el dueño puede editarlo.</p>'; return; }
+  }
+  let fotos = [...a.fotos];
+  const sel = (nombre, valores, actual) => `<select name="${nombre}"><option value="">—</option>${valores.map(v => `<option ${v === actual ? 'selected' : ''}>${v}</option>`).join('')}</select>`;
+  const ESTADOS = ['Nuevo', 'Como nuevo', 'Bueno', 'Usado', 'Con desgaste'];
+  vista.innerHTML = `
+    <h1>${id ? 'Editar artículo' : 'Publicar un artículo'}</h1>
+    <form id="f-pub">
+      <label>Fotos (hasta 4)</label>
+      <div class="fotos-subidas" id="fotos"></div>
+      <input type="file" id="archivo" accept="image/*" hidden multiple>
+      <button type="button" class="boton secundario" id="b-foto">Añadir foto</button>
+      <label>Categoría</label>
+      <div class="segmentos">
+        <label><input type="radio" name="categoria" value="puzzle" ${a.categoria === 'puzzle' ? 'checked' : ''} ${id ? 'disabled' : ''}><span>Puzzle</span></label>
+        <label><input type="radio" name="categoria" value="libro" ${a.categoria === 'libro' ? 'checked' : ''} ${id ? 'disabled' : ''}><span>Libro</span></label>
+      </div>
+      <label>Título</label><input type="text" name="titulo" maxlength="120" required value="${esc(a.titulo)}">
+      <div id="campos-puzzle">
+        <label>Marca</label><input type="text" name="marca" value="${esc(a.marca || '')}">
+        <label>Número de piezas</label><input type="number" name="piezas" min="1" inputmode="numeric" value="${a.piezas || ''}">
+        <label>Estado del puzzle</label>${sel('estado_puzzle', ESTADOS, a.estado_puzzle)}
+        <label>Estado de la caja</label>${sel('estado_caja', ESTADOS, a.estado_caja)}
+        <label class="check"><input type="checkbox" name="faltan_piezas" ${a.faltan_piezas ? 'checked' : ''}> Faltan piezas</label>
+        <label class="check"><input type="checkbox" name="en_plancha" ${a.en_plancha ? 'checked' : ''}> Se devuelve montado en la plancha (forro)</label>
+      </div>
+      <div id="campos-libro">
+        <label>Autor</label><input type="text" name="autor" value="${esc(a.autor || '')}">
+        <label>Editorial</label><input type="text" name="editorial" value="${esc(a.editorial || '')}">
+        <label>Idioma</label>${sel('idioma', ['Castellano', 'Euskera', 'Catalán', 'Gallego', 'Inglés', 'Francés', 'Otro'], a.idioma)}
+        <label>Estado</label>${sel('estado_libro', ESTADOS, a.estado_libro)}
+      </div>
+      <label>Descripción (opcional)</label><textarea name="descripcion" maxlength="1000">${esc(a.descripcion)}</textarea>
+      <label>Qué aceptas</label>
+      <label class="check"><input type="checkbox" name="op" value="prestamo" ${a.operaciones.includes('prestamo') ? 'checked' : ''}> Préstamo con devolución (21 días)</label>
+      <label class="check"><input type="checkbox" name="op" value="cesion" ${a.operaciones.includes('cesion') ? 'checked' : ''}> Cesión: lo regalo a cambio de 1 crédito</label>
+      <label class="check"><input type="checkbox" name="op" value="intercambio" ${a.operaciones.includes('intercambio') ? 'checked' : ''}> Intercambio por otro artículo</label>
+      <p class="error" hidden></p>
+      <div class="botones"><button class="boton ancho">${id ? 'Guardar cambios' : 'Publicar'}</button></div>
+    </form>`;
+  const f = $('#f-pub');
+  const verCampos = () => {
+    const cat = f.querySelector('input[name=categoria]:checked').value;
+    $('#campos-puzzle').hidden = cat !== 'puzzle'; $('#campos-libro').hidden = cat !== 'libro';
+  };
+  $$('input[name=categoria]', f).forEach(r => r.onchange = verCampos); verCampos();
+  const pintarFotos = () => {
+    $('#fotos').innerHTML = fotos.map((u, i) => `<div class="mini"><img src="${esc(u)}" alt=""><button type="button" data-q="${i}" aria-label="Quitar">×</button></div>`).join('');
+    $$('[data-q]').forEach(b => b.onclick = () => { fotos.splice(+b.dataset.q, 1); pintarFotos(); });
+    $('#b-foto').hidden = fotos.length >= 4;
+  };
+  pintarFotos();
+  $('#b-foto').onclick = () => $('#archivo').click();
+  $('#archivo').onchange = async ev => {
+    const archivos = Array.from(ev.target.files).slice(0, 4 - fotos.length);
+    ev.target.value = '';
+    for (const ar of archivos) {
+      try {
+        aviso('Subiendo foto…', 10000);
+        fotos.push(await subirFoto(ar));
+        pintarFotos();
+        aviso('Foto subida', 1500);
+      } catch (e) { fallo(e); }
+    }
+  };
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    const err = $('.error', f), btn = $('.botones button', f);
+    err.hidden = true;
+    const ops = $$('input[name=op]:checked', f).map(x => x.value);
+    if (!ops.length) { err.textContent = 'Marca al menos una operación'; err.hidden = false; return; }
+    const cat = f.querySelector('input[name=categoria]:checked').value;
+    const datos = {
+      categoria: cat, titulo: f.titulo.value.trim(), descripcion: f.descripcion.value.trim(), fotos, operaciones: ops,
+      marca: cat === 'puzzle' ? f.marca.value.trim() : '', piezas: cat === 'puzzle' ? f.piezas.value : '',
+      estado_puzzle: cat === 'puzzle' ? f.estado_puzzle.value : '', estado_caja: cat === 'puzzle' ? f.estado_caja.value : '',
+      faltan_piezas: cat === 'puzzle' && f.faltan_piezas.checked, en_plancha: cat === 'puzzle' && f.en_plancha.checked,
+      autor: cat === 'libro' ? f.autor.value.trim() : '', editorial: cat === 'libro' ? f.editorial.value.trim() : '',
+      idioma: cat === 'libro' ? f.idioma.value : '', estado_libro: cat === 'libro' ? f.estado_libro.value : '',
+    };
+    btn.disabled = true;
+    try {
+      let nuevo = id;
+      if (id) await rpc('editar_articulo', { p_id: id, p: datos });
+      else nuevo = await rpc('publicar_articulo', { p: datos });
+      cacheCatalogo = null;
+      aviso(id ? 'Cambios guardados' : 'Publicado');
+      location.hash = '#/articulo/' + nuevo;
+    } catch (e) { err.textContent = traducir(e.message); err.hidden = false; }
+    finally { btn.disabled = false; }
+  };
+}
+
+// Reduce la foto en el móvil (lado mayor 1280 px, ~200 KB) y la sube a Supabase
+async function subirFoto(archivo) {
+  const img = await new Promise((res, rej) => {
+    const i = new Image(); i.onload = () => res(i); i.onerror = () => rej(new Error('No se pudo leer la imagen'));
+    i.src = URL.createObjectURL(archivo);
+  });
+  const max = 1280, k = Math.min(1, max / Math.max(img.naturalWidth, img.naturalHeight));
+  const c = document.createElement('canvas');
+  c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+  c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+  URL.revokeObjectURL(img.src);
+  let calidad = 0.8, blob;
+  do {
+    blob = await new Promise(r => c.toBlob(r, 'image/jpeg', calidad));
+    calidad -= 0.1;
+  } while (blob.size > 230000 && calidad > 0.35);
+  const ruta = `${E.yo.id}/${Date.now()}-${Math.random().toString(36).slice(2, 7)}.jpg`;
+  const { error } = await sb.storage.from('fotos').upload(ruta, blob, { contentType: 'image/jpeg', cacheControl: '31536000' });
+  if (error) throw error;
+  return sb.storage.from('fotos').getPublicUrl(ruta).data.publicUrl;
+}
+
+/* ---------- préstamos ---------- */
+async function pantallaPrestamos() {
+  if (ruta()[0] !== 'prestamos') return;
+  const sel = '*, art:articulos!operaciones_articulo_fkey(id,titulo,fotos,categoria,en_plancha), cambio:articulos!operaciones_articulo_cambio_fkey(id,titulo), due:perfiles!operaciones_dueno_fkey(id,nombre), rec:perfiles!operaciones_receptor_fkey(id,nombre)';
+  const [ops, misVals] = await Promise.all([
+    q(sb.from('operaciones').select(sel).or(`dueno.eq.${E.yo.id},receptor.eq.${E.yo.id}`).order('pedida_en', { ascending: false }).limit(300)),
+    q(sb.from('val_usuarios').select('operacion').eq('autor', E.yo.id)),
+  ]);
+  if (ruta()[0] !== 'prestamos') return;
+  const valoradas = new Set(misVals.map(v => v.operacion));
+  const yo = E.yo.id;
+  const recibidas = ops.filter(o => o.dueno === yo && o.estado === 'pedida');
+  const tengo = ops.filter(o => o.receptor === yo && ['reservada', 'en_curso'].includes(o.estado));
+  const fuera = ops.filter(o => o.dueno === yo && ['reservada', 'en_curso'].includes(o.estado));
+  const enviadas = ops.filter(o => o.receptor === yo && o.estado === 'pedida');
+  const porValorar = ops.filter(o => ['cerrada', 'no_devuelto'].includes(o.estado) && !valoradas.has(o.id));
+  const pasadas = ops.filter(o => ['cerrada', 'no_devuelto', 'cancelada', 'rechazada', 'caducada'].includes(o.estado));
+
+  const tarjeta = (o, botones, extra = '') => {
+    const soyDueno = o.dueno === yo, otro = soyDueno ? o.rec : o.due;
+    return `<div class="tarjeta">
+      <div class="fila">
+        ${foto(o.art) ? `<img src="${esc(foto(o.art))}" alt="" style="width:56px;height:56px;object-fit:cover;border-radius:8px">` : ''}
+        <div class="crece">
+          <a href="#/articulo/${o.articulo}"><b>${esc(o.art?.titulo)}</b></a><br>
+          <small>${NOMBRE_OP[o.tipo]} · ${soyDueno ? 'a' : 'de'} <a href="#/perfil/${otro?.id}">${esc(otro?.nombre)}</a> · ${ESTADO_OP[o.estado]}</small>
+          ${o.tipo === 'intercambio' && o.cambio ? `<br><small>A cambio de «${esc(o.cambio.titulo)}»</small>` : ''}
+        </div>
+      </div>
+      ${extra}
+      <div class="botones">${botones}<button class="boton discreto peque" data-chat="${o.id}" data-otro="${otro?.id}" data-art="${o.articulo}">Chat</button></div>
+    </div>`;
+  };
+  const plazo = o => {
+    if (o.estado !== 'en_curso' || !o.vence) return o.estado === 'reservada' ? `<p class="ayuda">Reservado desde el ${fecha(o.aceptada_en)}. Caduca a los 7 días si no hay entrega.</p>` : '';
+    const d = diasHasta(o.vence);
+    return `<p class="ayuda">${d > 0 ? `Quedan ${d} días (vence el ${fecha(o.vence)})` : d === 0 ? 'Vence hoy' : `Venció hace ${-d} días`}${o.ampliada ? ' · ampliado' : ''}</p>`;
+  };
+  const botonEntrega = o => {
+    if (o.estado !== 'reservada') return '';
+    if (!o.entrega_marcada_por) return `<button class="boton peque" data-acc="entregado" data-op="${o.id}">Marcar entregado</button>`;
+    if (o.entrega_marcada_por === yo) return `<span class="ayuda">Esperando a que la otra persona confirme la entrega</span>`;
+    return `<button class="boton peque" data-acc="entregado" data-op="${o.id}">Confirmar entrega</button>`;
+  };
+
+  let html = `<h1>Préstamos</h1>`;
+  if (recibidas.length) html += `<h2>Peticiones para ti</h2>` + recibidas.map(o => tarjeta(o,
+    `<button class="boton peque" data-acc="aceptar" data-op="${o.id}">Aceptar</button><button class="boton peligro peque" data-acc="rechazar" data-op="${o.id}">Rechazar</button>`)).join('');
+  if (porValorar.length) html += `<h2>Por valorar</h2>` + porValorar.map(o => tarjeta(o, `<button class="boton peque" data-acc="valorar" data-op="${o.id}">Valorar</button>`)).join('');
+  html += `<h2>Tengo de otros</h2>` + (tengo.length ? tengo.map(o => tarjeta(o,
+    botonEntrega(o) +
+    (o.estado === 'en_curso' && o.tipo === 'prestamo' && !o.ampliada ? `<button class="boton secundario peque" data-acc="ampliar" data-op="${o.id}">Pedir 21 días más</button>` : '') +
+    (o.estado === 'reservada' ? `<button class="boton peligro peque" data-acc="cancelar" data-op="${o.id}">Cancelar</button>` : ''),
+    plazo(o) + (o.art?.en_plancha && o.estado === 'en_curso' ? '<p class="ayuda">Recuerda devolverlo montado en la plancha (forro).</p>' : ''))).join('') : '<p class="tenue">Nada ahora mismo.</p>');
+  html += `<h2>Lo mío fuera</h2>` + (fuera.length ? fuera.map(o => tarjeta(o,
+    botonEntrega(o) +
+    (o.estado === 'en_curso' ? `<button class="boton peque" data-acc="devuelto" data-op="${o.id}" data-puzzle="${o.art?.categoria === 'puzzle' ? 1 : ''}">Confirmar devolución</button>` : '') +
+    (o.estado === 'en_curso' && diasHasta(o.vence) < 0 ? `<button class="boton peligro peque" data-acc="nodevuelto" data-op="${o.id}">No devuelto</button>` : ''),
+    plazo(o))).join('') : '<p class="tenue">Nada prestado ni reservado.</p>');
+  if (enviadas.length) html += `<h2>Mis peticiones pendientes</h2>` + enviadas.map(o => tarjeta(o, `<button class="boton peligro peque" data-acc="cancelar" data-op="${o.id}">Cancelar</button>`, '<p class="ayuda">Esperando respuesta del dueño.</p>')).join('');
+  if (pasadas.length) html += `<details><summary>Historial (${pasadas.length})</summary>` + pasadas.map(o => tarjeta(o, '')).join('') + `</details>`;
+  vista.innerHTML = html;
+
+  $$('[data-chat]').forEach(b => b.onclick = async () => {
+    try {
+      const c = await rpc('abrir_conversacion', { p_otro: b.dataset.otro, p_articulo: b.dataset.art });
+      location.hash = '#/chat/' + c;
+    } catch (e) { fallo(e); }
+  });
+  $$('[data-acc]').forEach(b => b.onclick = () => accionOperacion(b.dataset.acc, b.dataset.op, b.dataset.puzzle === '1', ops.find(o => o.id === b.dataset.op)));
+}
+
+async function accionOperacion(acc, op, esPuzzle, o) {
+  try {
+    if (acc === 'aceptar') { await rpc('responder_peticion', { p_op: op, p_aceptar: true }); aviso('Aceptada. Quedad para la entrega en mano.'); }
+    else if (acc === 'rechazar') { if (!confirm('¿Rechazar la petición?')) return; await rpc('responder_peticion', { p_op: op, p_aceptar: false }); aviso('Rechazada'); }
+    else if (acc === 'cancelar') { if (!confirm('¿Cancelar la petición? Se libera tu crédito.')) return; await rpc('cancelar_peticion', { p_op: op }); aviso('Cancelada'); }
+    else if (acc === 'entregado') {
+      const r = await rpc('marcar_entregado', { p_op: op });
+      aviso(r === 'marcado' ? 'Marcado. Falta que la otra persona lo confirme.' : 'Entrega confirmada');
+    }
+    else if (acc === 'ampliar') { await rpc('ampliar_prestamo', { p_op: op }); aviso('Préstamo ampliado 21 días'); }
+    else if (acc === 'devuelto') { const ok = await dialogoDevolucion(op, esPuzzle); if (!ok) return; }
+    else if (acc === 'nodevuelto') {
+      if (!confirm('¿Cerrar como NO devuelto? Te quedas el crédito de fianza y el artículo deja de ofrecerse.')) return;
+      await rpc('cerrar_no_devuelto', { p_op: op }); aviso('Cerrado como no devuelto');
+    }
+    else if (acc === 'valorar') { const ok = await dialogoValorar(o); if (!ok) return; }
+    await recargarYo(); refrescarGlobos(); cacheCatalogo = null;
+    pantallaPrestamos();
+  } catch (e) { fallo(e); }
+}
+
+function hoja(html) {
+  const capa = document.createElement('div');
+  capa.style.cssText = 'position:fixed;inset:0;background:rgba(46,46,46,.35);z-index:60;display:flex;align-items:flex-end;justify-content:center';
+  capa.innerHTML = `<form class="tarjeta" style="width:100%;max-width:520px;margin:0;border-radius:14px 14px 0 0;max-height:85vh;overflow:auto;padding-bottom:calc(1rem + env(safe-area-inset-bottom))">${html}</form>`;
+  document.body.appendChild(capa);
+  return capa;
+}
+
+function dialogoDevolucion(op, esPuzzle) {
+  return new Promise(res => {
+    const capa = hoja(`<h2 style="margin-top:0">Confirmar devolución</h2>
+      ${esPuzzle ? `<div class="segmentos"><label><input type="radio" name="completo" value="1" checked><span>Está completo</span></label><label><input type="radio" name="completo" value="0"><span>Faltan piezas</span></label></div>` : ''}
+      <label>Nota (opcional, queda en el historial)</label><input type="text" name="nota" maxlength="200">
+      <div class="botones"><button class="boton">Confirmar</button><button type="button" class="boton secundario" data-x>Cancelar</button></div>`);
+    const f = $('form', capa);
+    $('[data-x]', capa).onclick = () => { capa.remove(); res(false); };
+    f.onsubmit = async ev => {
+      ev.preventDefault();
+      const completo = esPuzzle ? f.querySelector('input[name=completo]:checked').value === '1' : null;
+      try {
+        await rpc('confirmar_devolucion', { p_op: op, p_completo: completo, p_nota: f.nota.value });
+        capa.remove(); aviso('Devolución confirmada. Has ganado 1 crédito.'); res(true);
+      } catch (e) { fallo(e); }
+    };
+  });
+}
+
+function dialogoValorar(o) {
+  const recibi = (o.receptor === E.yo.id && o.estado === 'cerrada') || (o.dueno === E.yo.id && o.tipo === 'intercambio' && o.estado === 'cerrada');
+  const otro = o.dueno === E.yo.id ? o.rec : o.due;
+  return new Promise(res => {
+    const capa = hoja(`<h2 style="margin-top:0">Valorar a ${esc(otro?.nombre)}</h2>
+      <div class="segmentos"><label><input type="radio" name="pos" value="1" checked><span>👍 Bien</span></label><label><input type="radio" name="pos" value="0"><span>👎 Mal</span></label></div>
+      <label>Comentario (opcional, público)</label><input type="text" name="com" maxlength="300">
+      ${recibi ? `<h3>Valora el artículo</h3>
+      <div class="segmentos">${[1, 2, 3, 4, 5].map(n => `<label><input type="radio" name="est" value="${n}" ${n === 5 ? 'checked' : ''}><span>${n}★</span></label>`).join('')}</div>
+      <label>Comentario del artículo (opcional)</label><input type="text" name="comart" maxlength="300">` : ''}
+      <div class="botones"><button class="boton">Enviar</button><button type="button" class="boton secundario" data-x>Más tarde</button></div>`);
+    const f = $('form', capa);
+    $('[data-x]', capa).onclick = () => { capa.remove(); res(false); };
+    f.onsubmit = async ev => {
+      ev.preventDefault();
+      try {
+        await rpc('valorar', {
+          p_op: o.id, p_positivo: f.querySelector('input[name=pos]:checked').value === '1', p_comentario: f.com.value,
+          p_estrellas: recibi ? +f.querySelector('input[name=est]:checked').value : null, p_comentario_articulo: recibi ? f.comart.value : '',
+        });
+        capa.remove(); aviso('Gracias por valorar'); res(true);
+      } catch (e) { fallo(e); }
+    };
+  });
+}
+
+/* ---------- bandeja y chat ---------- */
+async function pantallaBandeja() {
+  const convs = await rpc('bandeja');
+  if (ruta()[0] !== 'bandeja') return;
+  vista.innerHTML = `<h1>Bandeja</h1>` + (convs.length ? `<ul class="lista">${convs.map(c => `
+    <li><a href="#/chat/${c.id}" class="aviso ${Number(c.no_leidos) ? 'nuevo' : ''}">
+      <div class="fila"><div class="crece"><b>${esc(c.otro_nombre)}</b>${c.articulo_titulo ? ` <small>· ${esc(c.articulo_titulo)}</small>` : ''}</div>
+      <small>${fechaHora(c.ultimo_en)}</small>${Number(c.no_leidos) ? `<span class="globo" style="position:static">${c.no_leidos}</span>` : ''}</div>
+      <small class="tenue" style="display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(c.ultimo || '')}</small>
+    </a></li>`).join('')}</ul>` : `<p class="vacio">Aún no tienes conversaciones. Se abren al pedir un artículo o al escribir a un dueño.</p>`);
+}
+
+async function pantallaChat(id) {
+  cargando();
+  const c = await q(sb.from('conversaciones').select('*, art:articulos(id,titulo,fotos,estado), pa:perfiles!conversaciones_a_fkey(id,nombre), pb:perfiles!conversaciones_b_fkey(id,nombre)').eq('id', id).maybeSingle());
+  if (!c) { vista.innerHTML = '<p class="vacio">Conversación no encontrada.</p>'; return; }
+  const otro = c.a === E.yo.id ? c.pb : c.pa;
+  const [msgs, op] = await Promise.all([
+    q(sb.from('mensajes').select('*').eq('conversacion', id).order('creado').limit(500)),
+    c.operacion ? q(sb.from('operaciones').select('*').eq('id', c.operacion).maybeSingle()) : null,
+  ]);
+  E.chatAbierto = id;
+  let accion = '';
+  if (op) {
+    if (op.estado === 'pedida' && op.dueno === E.yo.id) accion = `<button class="boton peque" data-acc="aceptar">Aceptar petición</button><button class="boton peligro peque" data-acc="rechazar">Rechazar</button>`;
+    else if (op.estado === 'reservada' && op.entrega_marcada_por !== E.yo.id) accion = `<button class="boton peque" data-acc="entregado">${op.entrega_marcada_por ? 'Confirmar entrega' : 'Marcar entregado'}</button>`;
+  }
+  vista.innerHTML = `
+    <div class="tarjeta chat-cabeza">
+      ${c.art && foto(c.art) ? `<img src="${esc(foto(c.art))}" alt="">` : ''}
+      <div class="crece">
+        <a href="#/perfil/${otro.id}"><b>${esc(otro.nombre)}</b></a>
+        ${c.art ? `<br><a href="#/articulo/${c.art.id}"><small>${esc(c.art.titulo)}</small></a> ${badge(c.art.estado)}` : ''}
+        ${op ? `<br><small class="tenue">${NOMBRE_OP[op.tipo]} · ${ESTADO_OP[op.estado]}</small>` : ''}
+      </div>
+    </div>
+    ${accion ? `<div class="botones">${accion}</div>` : ''}
+    <div class="mensajes" id="mensajes"></div>
+    <form class="escribir" id="f-msg">
+      <textarea name="t" placeholder="Escribe para quedar…" rows="1" maxlength="2000" required></textarea>
+      <button class="boton" aria-label="Enviar">Enviar</button>
+    </form>`;
+  msgs.forEach(m => pintarMensaje(m, false));
+  window.scrollTo(0, document.body.scrollHeight);
+  rpc('marcar_leidos', { p_conv: id }).then(refrescarGlobos).catch(() => {});
+  $$('[data-acc]').forEach(b => b.onclick = async () => {
+    await accionOperacion(b.dataset.acc, op.id, false, op);
+    if (ruta()[0] === 'chat') pantallaChat(id);
+  });
+  const f = $('#f-msg');
+  f.t.addEventListener('keydown', ev => { if (ev.key === 'Enter' && !ev.shiftKey && !('ontouchstart' in window)) { ev.preventDefault(); f.requestSubmit(); } });
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    const texto = f.t.value.trim();
+    if (!texto) return;
+    f.t.value = '';
+    try {
+      const m = await q(sb.from('mensajes').insert({ conversacion: id, autor: E.yo.id, texto }).select().single());
+      if (!$(`[data-m="${m.id}"]`)) pintarMensaje(m, true);
+    } catch (e) { f.t.value = texto; fallo(e); }
+  };
+}
+
+function pintarMensaje(m, desplazar) {
+  const cont = $('#mensajes');
+  if (!cont || $(`[data-m="${m.id}"]`, cont)) return;
+  const d = document.createElement('div');
+  d.className = 'msg ' + (m.autor === null ? 'sistema' : m.autor === E.yo.id ? 'mio' : '');
+  d.dataset.m = m.id;
+  d.innerHTML = `${esc(m.texto)}${m.autor === null ? '' : `<time>${fechaHora(m.creado)}</time>`}`;
+  cont.appendChild(d);
+  if (desplazar) window.scrollTo(0, document.body.scrollHeight);
+}
+
+/* ---------- avisos ---------- */
+async function pantallaAvisos() {
+  const avisos = await q(sb.from('avisos').select('*').eq('usuario', E.yo.id).order('creado', { ascending: false }).limit(100));
+  vista.innerHTML = `<h1>Avisos</h1>` + (avisos.length ? `<ul class="lista">${avisos.map(a => `
+    <li><a class="aviso ${a.leido ? '' : 'nuevo'}" href="${esc(a.enlace || '#/avisos')}">${esc(a.texto)}<br><small class="tenue">${fechaHora(a.creado)}</small></a></li>`).join('')}</ul>`
+    : `<p class="vacio">Sin avisos todavía.</p>`);
+  if (avisos.some(a => !a.leido)) {
+    await q(sb.from('avisos').update({ leido: true }).eq('usuario', E.yo.id).eq('leido', false));
+    refrescarGlobos();
+  }
+}
+
+/* ---------- perfil público ---------- */
+async function pantallaPerfil(id) {
+  if (!id) id = E.yo.id;
+  cargando();
+  const [p, arts, vals, bloq] = await Promise.all([
+    q(sb.from('perfiles').select('*, aval:perfiles!perfiles_invitado_por_fkey(id,nombre)').eq('id', id).maybeSingle()),
+    q(sb.from('articulos').select('*').eq('dueno', id).neq('estado', 'retirado').order('creado', { ascending: false })),
+    q(sb.from('val_usuarios').select('*, u:perfiles!val_usuarios_autor_fkey(nombre)').eq('valorado', id).order('creado', { ascending: false }).limit(50)),
+    q(sb.from('bloqueos').select('bloqueado').eq('quien', E.yo.id).eq('bloqueado', id)),
+  ]);
+  if (!p) { vista.innerHTML = '<p class="vacio">Usuario no encontrado.</p>'; return; }
+  const yo = id === E.yo.id, bloqueado = bloq.length > 0;
+  vista.innerHTML = `
+    <h1>${esc(p.nombre)}</h1>
+    <p class="tenue">${esc(p.pueblo)} · en Trukeka desde ${new Date(p.creado).toLocaleDateString('es-ES', { month: 'long', year: 'numeric' })}</p>
+    <p><span class="cifra">${p.positivos}</span> 👍 &nbsp; <span class="cifra">${p.negativos}</span> 👎</p>
+    ${p.aval ? `<p>Avalado por <a href="#/perfil/${p.aval.id}">${esc(p.aval.nombre)}</a></p>` : ''}
+    ${yo ? `<div class="botones"><a class="boton secundario" href="#/cuenta">Mi cuenta</a></div>` : `<div class="botones">
+      ${bloqueado ? '' : `<button class="boton" id="b-esc">Escribir</button>`}
+      <button class="boton ${bloqueado ? 'secundario' : 'discreto'}" id="b-bloq">${bloqueado ? 'Desbloquear' : 'Bloquear'}</button></div>`}
+    <h2>Artículos (${arts.length})</h2>
+    ${arts.length ? `<div class="rejilla">${arts.map(a => `<a class="articulo" href="#/articulo/${a.id}">
+      <div class="foto">${foto(a) ? `<img src="${esc(foto(a))}" alt="" loading="lazy">` : (a.categoria === 'puzzle' ? 'Puzzle' : 'Libro')}</div>
+      <div class="cuerpo"><div class="titulo">${esc(a.titulo)}</div><div class="meta">${badge(a.estado)}</div></div></a>`).join('')}</div>` : '<p class="tenue">Ninguno publicado.</p>'}
+    <h2>Comentarios recibidos</h2>
+    ${vals.filter(v => v.comentario).length ? `<ul class="lista">${vals.filter(v => v.comentario).map(v => `<li>${v.positivo ? '👍' : '👎'} <b>${esc(v.u?.nombre)}</b>: ${esc(v.comentario)}</li>`).join('')}</ul>` : '<p class="tenue">Sin comentarios.</p>'}`;
+  const be = $('#b-esc');
+  if (be) be.onclick = async () => { try { location.hash = '#/chat/' + await rpc('abrir_conversacion', { p_otro: id, p_articulo: null }); } catch (e) { fallo(e); } };
+  const bb = $('#b-bloq');
+  if (bb) bb.onclick = async () => {
+    try {
+      if (bloqueado) await q(sb.from('bloqueos').delete().eq('quien', E.yo.id).eq('bloqueado', id));
+      else { if (!confirm(`¿Bloquear a ${p.nombre}? No podréis escribiros ni pediros cosas.`)) return; await q(sb.from('bloqueos').insert({ quien: E.yo.id, bloqueado: id })); }
+      pantallaPerfil(id);
+    } catch (e) { fallo(e); }
+  };
+}
+
+/* ---------- mi cuenta ---------- */
+async function pantallaCuenta() {
+  await recargarYo();
+  const [movs, favs, invs, ajustes] = await Promise.all([
+    q(sb.from('movimientos').select('*, op:operaciones(articulo, art:articulos!operaciones_articulo_fkey(titulo))').eq('usuario', E.yo.id).order('creado', { ascending: false }).limit(30)),
+    q(sb.from('favoritos').select('articulo, a:articulos(id,titulo,estado)').eq('usuario', E.yo.id)),
+    q(sb.from('invitaciones').select('*, u:perfiles!invitaciones_usado_por_fkey(nombre)').eq('creado_por', E.yo.id).order('creado', { ascending: false })),
+    q(sb.from('ajustes').select('*').single()),
+  ]);
+  const y = E.yo, libres = y.creditos - y.retenidos;
+  const TXT_MOV = { bienvenida: 'Bienvenida', fianza: 'Fianza retenida', liberacion: 'Fianza liberada', cobro: 'Cobro por prestar o ceder', pago: 'Pago de fianza' };
+  const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
+  const instalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  vista.innerHTML = `
+    <h1>${esc(y.nombre)}</h1>
+    <p class="tenue">${esc(y.pueblo)} · ${y.positivos} 👍 · ${y.negativos} 👎 · <a href="#/perfil/${y.id}">Ver mi perfil público</a></p>
+    <div class="tarjeta fila">
+      <div class="crece"><div class="cifra">${libres}</div><small>créditos libres</small></div>
+      <div class="crece"><div class="cifra">${y.retenidos}</div><small>retenidos como fianza</small></div>
+    </div>
+    <p class="ayuda">Ganas 1 crédito cada vez que te devuelven algo prestado o cedes un artículo.</p>
+    ${instalada ? '' : `<div class="tarjeta"><b>Instala Trukeka en el móvil</b>
+      <p class="ayuda">${esIOS ? 'En Safari, pulsa Compartir y luego «Añadir a pantalla de inicio».' : 'Se abrirá como una app, sin barra del navegador.'}</p>
+      ${E.instalar ? '<button class="boton" id="b-instalar">Instalar</button>' : ''}</div>`}
+    <h2>Invitar a un vecino</h2>
+    ${ajustes.invitacion_obligatoria ? '<p class="ayuda">Durante la prueba solo se entra con un código. Cada código sirve una vez.</p>' : ''}
+    <ul class="lista">${invs.map(i => `<li class="fila"><span class="crece codigo">${esc(i.codigo)}</span>${i.usado_por ? `<small>usado por ${esc(i.u?.nombre)}</small>` : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`).join('')}</ul>
+    <div class="botones"><button class="boton secundario" id="b-inv">Crear código</button></div>
+    <h2>Favoritos</h2>
+    ${favs.length ? `<ul class="lista">${favs.filter(f => f.a).map(f => `<li><a href="#/articulo/${f.a.id}">${esc(f.a.titulo)}</a> ${badge(f.a.estado)}</li>`).join('')}</ul>` : '<p class="tenue">Marca con el corazón lo que te interese y te avisaremos cuando esté libre.</p>'}
+    <h2>Movimientos</h2>
+    ${movs.length ? `<ul class="lista">${movs.map(m => `<li class="fila"><span class="crece">${TXT_MOV[m.tipo] || m.tipo}${m.op?.art ? ` <small>· ${esc(m.op.art.titulo)}</small>` : ''}<br><small class="tenue">${fechaHora(m.creado)}</small></span><b>${m.cantidad > 0 ? '+' + m.cantidad : m.cantidad < 0 ? m.cantidad : ''}</b></li>`).join('')}</ul>` : ''}
+    <h2>Mis datos</h2>
+    <form id="f-datos">
+      <label>Nombre de usuario</label><input type="text" name="nombre" maxlength="30" value="${esc(y.nombre)}" required>
+      <label>Pueblo</label><input type="text" name="pueblo" maxlength="60" value="${esc(y.pueblo)}">
+      <div class="botones"><button class="boton secundario">Guardar datos</button></div>
+    </form>
+    <form id="f-clave2">
+      <label>Nueva contraseña</label><input type="password" name="clave" minlength="6" autocomplete="new-password" required>
+      <div class="botones"><button class="boton secundario">Cambiar contraseña</button></div>
+    </form>
+    <div class="botones"><button class="boton discreto ancho" id="b-salir">Cerrar sesión</button></div>
+    <p class="ayuda" style="text-align:center">Trukeka ${VERSION} · sin moderación: la app solo pone en contacto a los vecinos.</p>`;
+  $('#b-inv').onclick = async () => { try { await rpc('crear_invitacion'); pantallaCuenta(); } catch (e) { fallo(e); } };
+  $$('[data-comp]').forEach(b => b.onclick = async () => {
+    const codigo = b.dataset.comp, url = location.origin + location.pathname;
+    const texto = `Te invito a Trukeka, para prestarnos puzzles y libros entre vecinos. Entra en ${url} y usa el código ${codigo}`;
+    try {
+      if (navigator.share) await navigator.share({ title: 'Trukeka', text: texto });
+      else { await navigator.clipboard.writeText(texto); aviso('Invitación copiada'); }
+    } catch (e) { /* cancelado */ }
+  });
+  const bi = $('#b-instalar');
+  if (bi) bi.onclick = async () => { E.instalar.prompt(); await E.instalar.userChoice; E.instalar = null; pantallaCuenta(); };
+  $('#f-datos').onsubmit = async ev => {
+    ev.preventDefault();
+    try {
+      await q(sb.from('perfiles').update({ nombre: ev.target.nombre.value.trim(), pueblo: ev.target.pueblo.value.trim() }).eq('id', y.id));
+      aviso('Datos guardados'); pantallaCuenta();
+    } catch (e) { fallo(/duplicate|unique/i.test(e.message) ? new Error('Ese nombre ya existe') : e); }
+  };
+  $('#f-clave2').onsubmit = async ev => {
+    ev.preventDefault();
+    const { error } = await sb.auth.updateUser({ password: ev.target.clave.value });
+    if (error) fallo(error); else { aviso('Contraseña cambiada'); ev.target.reset(); }
+  };
+  $('#b-salir').onclick = async () => { await sb.auth.signOut(); location.hash = ''; };
+}
+
+iniciar();

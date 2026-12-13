@@ -1,0 +1,17 @@
+# Trukeka · .github/workflows/mantener-supabase.yml · v0.01 · 2026-12-13
+# Explicación: consulta Supabase cada 3 días para que el proyecto gratuito no se pause
+# por inactividad (Supabase pausa tras 7 días sin uso).
+name: Mantener Supabase despierto
+on:
+  schedule:
+    - cron: '17 6 */3 * *'
+  workflow_dispatch:
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Consulta mínima
+        run: |
+          URL=$(grep -oP "SUPABASE_URL: '\K[^']+" <(curl -fsS "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/config.js"))
+          KEY=$(grep -oP "SUPABASE_KEY: '\K[^']+" <(curl -fsS "https://raw.githubusercontent.com/${{ github.repository }}/${{ github.ref_name }}/config.js"))
+          curl -fsS -X POST "$URL/rest/v1/rpc/ping" -H "apikey: $KEY" -H "Content-Type: application/json" -d '{}'

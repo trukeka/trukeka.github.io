@@ -1,0 +1,12 @@
+<!-- Trukeka · README.md · v0.01 · 2026-12-13
+     Explicación: qué es Trukeka y cómo está montada. -->
+# Trukeka
+
+App instalable (PWA) para prestarse, cederse o intercambiar puzzles y libros entre vecinos, con créditos que solo se ganan prestando.
+
+- **App:** HTML, CSS y JavaScript sin compilar, publicada con GitHub Pages.
+- **Datos:** Supabase (plan gratuito). El esquema completo está en `supabase/esquema.sql`.
+- **Configuración:** `config.js` lleva la dirección y la clave pública de Supabase.
+- **Mantenimiento:** `.github/workflows/mantener-supabase.yml` evita que Supabase pause el proyecto por inactividad.
+
+Al cambiar archivos de la app, sube la versión de su cabecera y la constante `CACHE` de `sw.js` para que los móviles descarguen la nueva versión.
