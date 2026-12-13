@@ -1,11 +1,11 @@
 /*
-  Trukeka · app.js · v0.01 · 2026-12-13
+  Trukeka · app.js · v0.02 · 2026-12-13
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
 */
 'use strict';
 
-const VERSION = 'v0.01';
+const VERSION = 'v0.02';
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
@@ -555,9 +555,9 @@ async function pantallaPublicar(id) {
       </div>
       <label>Descripción (opcional)</label><textarea name="descripcion" maxlength="1000">${esc(a.descripcion)}</textarea>
       <label>Qué aceptas</label>
-      <label class="check"><input type="checkbox" name="op" value="prestamo" ${a.operaciones.includes('prestamo') ? 'checked' : ''}> Préstamo con devolución (21 días)</label>
-      <label class="check"><input type="checkbox" name="op" value="cesion" ${a.operaciones.includes('cesion') ? 'checked' : ''}> Cesión: lo regalo a cambio de 1 crédito</label>
-      <label class="check"><input type="checkbox" name="op" value="intercambio" ${a.operaciones.includes('intercambio') ? 'checked' : ''}> Intercambio por otro artículo</label>
+      <label class="check"><input type="checkbox" name="op" value="prestamo" ${a.operaciones.includes('prestamo') ? 'checked' : ''}> Préstamo: te lo devuelven en 21 días y ganas 1 crédito</label>
+      <label class="check"><input type="checkbox" name="op" value="cesion" ${a.operaciones.includes('cesion') ? 'checked' : ''}> Cesión: se lo queda quien lo pide y te paga 1 crédito (no vuelve)</label>
+      <label class="check"><input type="checkbox" name="op" value="intercambio" ${a.operaciones.includes('intercambio') ? 'checked' : ''}> Intercambio: lo cambias por un artículo suyo, sin créditos</label>
       <p class="error" hidden></p>
       <div class="botones"><button class="boton ancho">${id ? 'Guardar cambios' : 'Publicar'}</button></div>
     </form>`;
