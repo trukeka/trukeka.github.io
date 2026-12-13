@@ -1,4 +1,4 @@
--- Trukeka · supabase/esquema-parte2.sql · v0.01 · 2026-12-13
+-- Trukeka · supabase/esquema-parte2.sql · v0.02 · 2026-12-13
 -- Explicación: funciones, seguridad, fotos y tarea horaria de Trukeka (las tablas ya están creadas).
 -- Pegar entero en Supabase > proyecto trukeka > SQL Editor > New query y pulsar Run.
 
@@ -15,13 +15,13 @@ returns uuid language plpgsql security definer set search_path = public as $$
 declare v uuid;
 begin
   if p_operacion is not null then
-    select id into v from conversaciones where operacion = p_operacion;
+    v := (select id from conversaciones where operacion = p_operacion limit 1);
     if v is not null then return v; end if;
   end if;
-  select id into v from conversaciones
+  v := (select id from conversaciones
    where ((a = p_x and b = p_y) or (a = p_y and b = p_x))
      and articulo is not distinct from p_articulo and operacion is null
-   limit 1;
+   limit 1);
   if v is not null then
     if p_operacion is not null then update conversaciones set operacion = p_operacion where id = v; end if;
     return v;
@@ -68,9 +68,10 @@ create or replace function public._liberar_articulo(p_articulo uuid) returns voi
 language plpgsql security definer set search_path = public as $$
 declare v_art articulos; v_sig espera; v_h int;
 begin
-  select horas_prioridad into v_h from ajustes where id = 1;
-  update articulos set estado = 'disponible' where id = p_articulo returning * into v_art;
-  select * into v_sig from espera where articulo = p_articulo and avisado_en is null order by creado limit 1;
+  v_h := (select horas_prioridad from ajustes where id = 1);
+  update articulos set estado = 'disponible' where id = p_articulo;
+  v_art := (select t from articulos t where id = p_articulo);
+  v_sig := (select t from espera t where articulo = p_articulo and avisado_en is null order by creado limit 1);
   if v_sig.usuario is not null then
     update espera set avisado_en = now(), prioridad_hasta = now() + make_interval(hours => v_h)
      where articulo = p_articulo and usuario = v_sig.usuario;
@@ -99,7 +100,7 @@ language plpgsql security definer set search_path = public as $$
 declare
   v_aj ajustes; v_codigo text; v_inv invitaciones; v_nombre text;
 begin
-  select * into v_aj from ajustes where id = 1;
+  v_aj := (select t from ajustes t where id = 1);
   v_nombre := trim(coalesce(new.raw_user_meta_data->>'nombre', ''));
   v_codigo := upper(trim(coalesce(new.raw_user_meta_data->>'codigo', '')));
   if char_length(v_nombre) < 2 then raise exception 'Falta el nombre de usuario'; end if;
@@ -107,7 +108,8 @@ begin
     raise exception 'Ese nombre de usuario ya existe';
   end if;
   if v_codigo <> '' then
-    select * into v_inv from invitaciones where codigo = v_codigo and usado_por is null for update;
+    perform 1 from invitaciones where codigo = v_codigo and usado_por is null for update;
+    v_inv := (select t from invitaciones t where codigo = v_codigo and usado_por is null);
   end if;
   if v_aj.invitacion_obligatoria and v_inv.codigo is null then
     raise exception 'Código de invitación no válido o ya usado';
@@ -198,7 +200,8 @@ create or replace function public.cambiar_estado_articulo(p_id uuid, p_estado te
 language plpgsql security definer set search_path = public as $$
 declare v articulos;
 begin
-  select * into v from articulos where id = p_id and dueno = auth.uid() for update;
+  perform 1 from articulos where id = p_id and dueno = auth.uid() for update;
+  v := (select t from articulos t where id = p_id and dueno = auth.uid());
   if v.id is null then raise exception 'No es tu artículo'; end if;
   if v.estado in ('reservado','prestado') then raise exception 'Está reservado o prestado; espera a que vuelva'; end if;
   if p_estado = 'disponible' then
@@ -219,7 +222,8 @@ declare
   v_tipo_txt text;
 begin
   if v_yo is null then raise exception 'Sin sesión'; end if;
-  select * into v_art from articulos where id = p_articulo for update;
+  perform 1 from articulos where id = p_articulo for update;
+  v_art := (select t from articulos t where id = p_articulo);
   if v_art.id is null then raise exception 'Artículo no encontrado'; end if;
   if v_art.dueno = v_yo then raise exception 'Es tu propio artículo'; end if;
   if v_art.estado <> 'disponible' then raise exception 'Ahora no está disponible; apúntate a la lista de espera'; end if;
@@ -237,7 +241,8 @@ begin
       raise exception 'El artículo que ofreces no está disponible';
     end if;
   else
-    select * into v_per from perfiles where id = v_yo for update;
+    perform 1 from perfiles where id = v_yo for update;
+    v_per := (select t from perfiles t where id = v_yo);
     if v_per.creditos - v_per.retenidos < 1 then
       raise exception 'No te quedan créditos libres. Presta algo para ganar más';
     end if;
@@ -263,11 +268,13 @@ create or replace function public.responder_peticion(p_op uuid, p_aceptar boolea
 language plpgsql security definer set search_path = public as $$
 declare v operaciones; v_art articulos; v_conv uuid; o operaciones;
 begin
-  select * into v from operaciones where id = p_op for update;
+  perform 1 from operaciones where id = p_op for update;
+  v := (select t from operaciones t where id = p_op);
   if v.id is null or v.estado <> 'pedida' then raise exception 'La petición ya no está pendiente'; end if;
   -- el dueño responde; cambiar_estado_articulo también la usa internamente (mismo dueño)
   if v.dueno <> auth.uid() then raise exception 'Solo el dueño puede responder'; end if;
-  select * into v_art from articulos where id = v.articulo for update;
+  perform 1 from articulos where id = v.articulo for update;
+  v_art := (select t from articulos t where id = v.articulo);
   v_conv := _conversacion(v.dueno, v.receptor, v.articulo, v.id);
   if not p_aceptar then
     update operaciones set estado = 'rechazada' where id = p_op;
@@ -299,7 +306,8 @@ create or replace function public.cancelar_peticion(p_op uuid) returns void
 language plpgsql security definer set search_path = public as $$
 declare v operaciones; v_conv uuid;
 begin
-  select * into v from operaciones where id = p_op for update;
+  perform 1 from operaciones where id = p_op for update;
+  v := (select t from operaciones t where id = p_op);
   if v.id is null or v.receptor <> auth.uid() then raise exception 'No es tu petición'; end if;
   if v.estado not in ('pedida','reservada') then raise exception 'Ya no se puede cancelar'; end if;
   update operaciones set estado = 'cancelada' where id = p_op;
@@ -317,11 +325,12 @@ create or replace function public.marcar_entregado(p_op uuid) returns text
 language plpgsql security definer set search_path = public as $$
 declare v operaciones; v_yo uuid := auth.uid(); v_conv uuid; v_dias int; v_art articulos;
 begin
-  select * into v from operaciones where id = p_op for update;
+  perform 1 from operaciones where id = p_op for update;
+  v := (select t from operaciones t where id = p_op);
   if v.id is null or v_yo not in (v.dueno, v.receptor) then raise exception 'No participas en esta operación'; end if;
   if v.estado <> 'reservada' then raise exception 'La operación no está reservada'; end if;
   v_conv := _conversacion(v.dueno, v.receptor, v.articulo, v.id);
-  select * into v_art from articulos where id = v.articulo;
+  v_art := (select t from articulos t where id = v.articulo);
   if v.entrega_marcada_por is null or v.entrega_marcada_por = v_yo then
     update operaciones set entrega_marcada_por = v_yo where id = p_op;
     perform _sistema(v_conv, (select nombre from perfiles where id = v_yo) || ' marca la entrega como hecha. Falta que la otra persona lo confirme.');
@@ -332,13 +341,13 @@ begin
   -- confirmación del otro
   update operaciones set entregada_en = now() where id = p_op;
   if v.tipo = 'prestamo' then
-    select dias_prestamo into v_dias from ajustes where id = 1;
+    v_dias := (select dias_prestamo from ajustes where id = 1);
     update operaciones set estado = 'en_curso', vence = current_date + v_dias where id = p_op;
     update articulos set estado = 'prestado' where id = v.articulo;
     perform _sistema(v_conv, 'Entrega confirmada. Devolución prevista: ' || to_char(current_date + v_dias, 'DD/MM/YYYY') || '.');
   else
     update operaciones set estado = 'cerrada', devuelta_en = now() where id = p_op;
-    select * into v from operaciones where id = p_op;
+    v := (select t from operaciones t where id = p_op);
     perform _cobrar_fianza(v);
     perform _cambiar_dueno(v.articulo, v.receptor, v.id);
     if v.tipo = 'intercambio' and v.articulo_cambio is not null then
@@ -353,12 +362,13 @@ create or replace function public.ampliar_prestamo(p_op uuid) returns void
 language plpgsql security definer set search_path = public as $$
 declare v operaciones; v_dias int;
 begin
-  select * into v from operaciones where id = p_op for update;
+  perform 1 from operaciones where id = p_op for update;
+  v := (select t from operaciones t where id = p_op);
   if v.id is null or v.receptor <> auth.uid() then raise exception 'No es tu préstamo'; end if;
   if v.estado <> 'en_curso' then raise exception 'El préstamo no está en curso'; end if;
   if v.ampliada then raise exception 'Solo se puede ampliar una vez'; end if;
   if exists(select 1 from espera where articulo = v.articulo) then raise exception 'Hay lista de espera; no se puede ampliar'; end if;
-  select dias_prestamo into v_dias from ajustes where id = 1;
+  v_dias := (select dias_prestamo from ajustes where id = 1);
   update operaciones set ampliada = true, vence = vence + v_dias, aviso_3d = false, aviso_hoy = false where id = p_op;
   perform _sistema(_conversacion(v.dueno, v.receptor, v.articulo, v.id), 'Préstamo ampliado ' || v_dias || ' días.');
 end $$;
@@ -367,7 +377,8 @@ create or replace function public.confirmar_devolucion(p_op uuid, p_completo boo
 language plpgsql security definer set search_path = public as $$
 declare v operaciones;
 begin
-  select * into v from operaciones where id = p_op for update;
+  perform 1 from operaciones where id = p_op for update;
+  v := (select t from operaciones t where id = p_op);
   if v.id is null or v.dueno <> auth.uid() then raise exception 'Solo el dueño confirma la devolución'; end if;
   if v.estado <> 'en_curso' then raise exception 'El préstamo no está en curso'; end if;
   update operaciones set estado = 'cerrada', devuelta_en = now(), completo = p_completo, nota_devolucion = nullif(trim(p_nota), '') where id = p_op;
@@ -386,7 +397,8 @@ create or replace function public.cerrar_no_devuelto(p_op uuid) returns void
 language plpgsql security definer set search_path = public as $$
 declare v operaciones;
 begin
-  select * into v from operaciones where id = p_op for update;
+  perform 1 from operaciones where id = p_op for update;
+  v := (select t from operaciones t where id = p_op);
   if v.id is null or v.dueno <> auth.uid() then raise exception 'Solo el dueño puede cerrarlo'; end if;
   if v.estado <> 'en_curso' then raise exception 'El préstamo no está en curso'; end if;
   if v.vence >= current_date then raise exception 'Aún no ha vencido'; end if;
@@ -402,7 +414,7 @@ create or replace function public.valorar(p_op uuid, p_positivo boolean, p_comen
 language plpgsql security definer set search_path = public as $$
 declare v operaciones; v_yo uuid := auth.uid(); v_otro uuid; v_art uuid;
 begin
-  select * into v from operaciones where id = p_op;
+  v := (select t from operaciones t where id = p_op);
   if v.id is null or v_yo not in (v.dueno, v.receptor) then raise exception 'No participas en esta operación'; end if;
   if v.estado not in ('cerrada','no_devuelto') then raise exception 'Se valora al cerrar la operación'; end if;
   v_otro := case when v_yo = v.dueno then v.receptor else v.dueno end;
@@ -485,7 +497,8 @@ create or replace function public.tareas_periodicas() returns void
 language plpgsql security definer set search_path = public as $$
 declare o operaciones; e espera; v_dias_res int; v_h int; v_t text;
 begin
-  select dias_reserva, horas_prioridad into v_dias_res, v_h from ajustes where id = 1;
+  v_dias_res := (select dias_reserva from ajustes where id = 1);
+  v_h := (select horas_prioridad from ajustes where id = 1);
   -- reservas caducadas
   for o in select * from operaciones where estado = 'reservada' and aceptada_en < now() - make_interval(days => v_dias_res) loop
     update operaciones set estado = 'caducada' where id = o.id;
@@ -496,12 +509,12 @@ begin
   end loop;
   -- recordatorios de devolución
   for o in select * from operaciones where estado = 'en_curso' and not aviso_3d and vence - current_date <= 3 and vence > current_date loop
-    select titulo into v_t from articulos where id = o.articulo;
+    v_t := (select titulo from articulos where id = o.articulo);
     perform _avisar(o.receptor, 'Quedan ' || (o.vence - current_date) || ' días para devolver «' || v_t || '».', '#/prestamos');
     update operaciones set aviso_3d = true where id = o.id;
   end loop;
   for o in select * from operaciones where estado = 'en_curso' and not aviso_hoy and vence <= current_date loop
-    select titulo into v_t from articulos where id = o.articulo;
+    v_t := (select titulo from articulos where id = o.articulo);
     perform _avisar(o.receptor, 'Hoy vence el préstamo de «' || v_t || '».', '#/prestamos');
     perform _avisar(o.dueno, 'Hoy vence el préstamo de tu «' || v_t || '».', '#/prestamos');
     update operaciones set aviso_hoy = true where id = o.id;
