@@ -1,11 +1,11 @@
 /*
-  Trukeka · app.js · v0.07 · 2026-12-13
+  Trukeka · app.js · v0.08 · 2026-12-13
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
 */
 'use strict';
 
-const VERSION = 'v0.07';
+const VERSION = 'v0.08';
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
@@ -303,7 +303,7 @@ async function pantallaCatalogo() {
   $('#buscar').oninput = cambia; $$('.filtros select').forEach(s => s.onchange = cambia);
 
   const [articulos, favs, anuncios] = await Promise.all([
-    q(sb.from('articulos').select('*, dueno_p:perfiles!articulos_dueno_fkey(nombre,pueblo)').in('estado', ['disponible', 'reservado', 'prestado']).order('creado', { ascending: false }).limit(1000)),
+    q(sb.from('articulos').select('*, dueno_p:perfiles!articulos_dueno_fkey(nombre,pueblo)').or(`estado.in.(disponible,reservado,prestado),dueno.eq.${E.yo.id}`).order('creado', { ascending: false }).limit(1000)),
     q(sb.from('favoritos').select('articulo').eq('usuario', E.yo.id)),
     q(sb.from('anuncios').select('*')).catch(() => []),
   ]);
@@ -996,7 +996,8 @@ async function pantallaPerfil(id) {
 /* ---------- mi cuenta ---------- */
 async function pantallaCuenta() {
   await recargarYo();
-  const [movs, favs, invs, ajustes] = await Promise.all([
+  const [misArts, movs, favs, invs, ajustes] = await Promise.all([
+    q(sb.from('articulos').select('id,titulo,estado,categoria').eq('dueno', E.yo.id).order('creado', { ascending: false })),
     q(sb.from('movimientos').select('*, op:operaciones(articulo, art:articulos!operaciones_articulo_fkey(titulo))').eq('usuario', E.yo.id).order('creado', { ascending: false }).limit(30)),
     q(sb.from('favoritos').select('articulo, a:articulos(id,titulo,estado)').eq('usuario', E.yo.id)),
     q(sb.from('invitaciones').select('*, u:perfiles!invitaciones_usado_por_fkey(nombre)').eq('creado_por', E.yo.id).order('creado', { ascending: false })),
@@ -1017,6 +1018,8 @@ async function pantallaCuenta() {
     ${instalada ? '' : `<div class="tarjeta"><b>Instala Trukeka en el móvil</b>
       <p class="ayuda">${esIOS ? 'En Safari, pulsa Compartir y luego «Añadir a pantalla de inicio».' : 'Se abrirá como una app, sin barra del navegador.'}</p>
       ${E.instalar ? '<button class="boton" id="b-instalar">Instalar</button>' : ''}</div>`}
+    <h2>Mis artículos (${misArts.length})</h2>
+    ${misArts.length ? `<ul class="lista">${misArts.map(a => `<li><a href="#/articulo/${a.id}">${esc(a.titulo)}</a> ${badge(a.estado)}</li>`).join('')}</ul>` : '<p class="tenue">Aún no has publicado nada. <a href="#/publicar">Publicar</a></p>'}
     <h2>Invitar a un vecino</h2>
     ${ajustes.invitacion_obligatoria ? '<p class="ayuda">Durante la prueba solo se entra con un código. Cada código sirve una vez.</p>' : ''}
     <ul class="lista">${invs.map(i => `<li class="fila"><span class="crece codigo">${esc(i.codigo)}</span>${i.usado_por ? `<small>usado por ${esc(i.u?.nombre)}</small>` : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`).join('')}</ul>
