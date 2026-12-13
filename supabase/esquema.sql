@@ -1,4 +1,4 @@
--- Trukeka · supabase/esquema.sql · v0.02 · 2026-12-13
+-- Trukeka · supabase/esquema.sql · v0.03 · 2026-12-13
 -- Explicación: tablas, reglas de seguridad (RLS) y funciones de Trukeka en Supabase.
 -- Toda la lógica de créditos, fianzas y estados vive aquí, en funciones del servidor.
 
@@ -9,7 +9,8 @@ create table public.ajustes (
   dias_prestamo int not null default 21,
   dias_reserva int not null default 7,
   horas_prioridad int not null default 48,
-  creditos_bienvenida int not null default 3
+  creditos_bienvenida int not null default 3,
+  creditos_para_ti int not null default 2
 );
 insert into public.ajustes default values;
 
@@ -72,6 +73,7 @@ create table public.operaciones (
   estado text not null default 'pedida'
     check (estado in ('pedida','reservada','en_curso','cerrada','no_devuelto','cancelada','rechazada','caducada')),
   fianza boolean not null default false,
+  importe int not null default 1, -- créditos: 1 préstamo, 2 «para ti», 0 intercambio
   pedida_en timestamptz not null default now(),
   aceptada_en timestamptz,
   entrega_marcada_por uuid,
@@ -232,7 +234,7 @@ create or replace function public._liberar_fianza(p_op operaciones) returns void
 language plpgsql security definer set search_path = public as $$
 begin
   if p_op.fianza then
-    update perfiles set retenidos = retenidos - 1 where id = p_op.receptor;
+    update perfiles set retenidos = retenidos - p_op.importe where id = p_op.receptor;
     insert into movimientos(usuario, cantidad, tipo, operacion) values (p_op.receptor, 0, 'liberacion', p_op.id);
     update operaciones set fianza = false where id = p_op.id;
   end if;
@@ -242,10 +244,10 @@ create or replace function public._cobrar_fianza(p_op operaciones) returns void
 language plpgsql security definer set search_path = public as $$
 begin
   if p_op.fianza then
-    update perfiles set retenidos = retenidos - 1, creditos = creditos - 1 where id = p_op.receptor;
-    update perfiles set creditos = creditos + 1 where id = p_op.dueno;
-    insert into movimientos(usuario, cantidad, tipo, operacion) values (p_op.receptor, -1, 'pago', p_op.id);
-    insert into movimientos(usuario, cantidad, tipo, operacion) values (p_op.dueno, 1, 'cobro', p_op.id);
+    update perfiles set retenidos = retenidos - p_op.importe, creditos = creditos - p_op.importe where id = p_op.receptor;
+    update perfiles set creditos = creditos + p_op.importe where id = p_op.dueno;
+    insert into movimientos(usuario, cantidad, tipo, operacion) values (p_op.receptor, -p_op.importe, 'pago', p_op.id);
+    insert into movimientos(usuario, cantidad, tipo, operacion) values (p_op.dueno, p_op.importe, 'cobro', p_op.id);
     update operaciones set fianza = false where id = p_op.id;
   end if;
 end $$;
@@ -270,7 +272,7 @@ begin
   end if;
 end $$;
 
--- Pasa el artículo a un dueño nuevo (cesión o intercambio).
+-- Pasa el artículo a un dueño nuevo («para ti» o intercambio).
 create or replace function public._cambiar_dueno(p_articulo uuid, p_nuevo uuid, p_op uuid) returns void
 language plpgsql security definer set search_path = public as $$
 begin
@@ -406,7 +408,7 @@ create or replace function public.pedir(p_articulo uuid, p_tipo text, p_articulo
 language plpgsql security definer set search_path = public as $$
 declare
   v_yo uuid := auth.uid(); v_art articulos; v_per perfiles; v_op uuid; v_conv uuid; v_fianza boolean := false;
-  v_tipo_txt text;
+  v_tipo_txt text; v_importe int := 0;
 begin
   if v_yo is null then raise exception 'Sin sesión'; end if;
   perform 1 from articulos where id = p_articulo for update;
@@ -430,24 +432,25 @@ begin
   else
     perform 1 from perfiles where id = v_yo for update;
     v_per := (select t from perfiles t where id = v_yo);
-    if v_per.creditos - v_per.retenidos < 1 then
-      raise exception 'No te quedan créditos libres. Presta algo para ganar más';
+    v_importe := case when p_tipo = 'cesion' then (select creditos_para_ti from ajustes where id = 1) else 1 end;
+    if v_per.creditos - v_per.retenidos < v_importe then
+      raise exception 'Necesitas % créditos libres. Presta algo para ganar más', v_importe;
     end if;
-    update perfiles set retenidos = retenidos + 1 where id = v_yo;
+    update perfiles set retenidos = retenidos + v_importe where id = v_yo;
     v_fianza := true;
   end if;
-  insert into operaciones(articulo, tipo, dueno, receptor, articulo_cambio, fianza)
-    values (p_articulo, p_tipo, v_art.dueno, v_yo, case when p_tipo = 'intercambio' then p_articulo_cambio end, v_fianza)
+  insert into operaciones(articulo, tipo, dueno, receptor, articulo_cambio, fianza, importe)
+    values (p_articulo, p_tipo, v_art.dueno, v_yo, case when p_tipo = 'intercambio' then p_articulo_cambio end, v_fianza, v_importe)
     returning id into v_op;
   if v_fianza then
     insert into movimientos(usuario, cantidad, tipo, operacion) values (v_yo, 0, 'fianza', v_op);
   end if;
   delete from espera where articulo = p_articulo and usuario = v_yo;
-  v_tipo_txt := case p_tipo when 'prestamo' then 'préstamo' when 'cesion' then 'cesión' else 'intercambio' end;
+  v_tipo_txt := case p_tipo when 'prestamo' then 'prestado' when 'cesion' then 'para quedárselo (' || v_importe || ' créditos)' else 'en intercambio' end;
   v_conv := _conversacion(v_yo, v_art.dueno, p_articulo, v_op);
-  perform _sistema(v_conv, (select nombre from perfiles where id = v_yo) || ' pide «' || v_art.titulo || '» en ' || v_tipo_txt
+  perform _sistema(v_conv, (select nombre from perfiles where id = v_yo) || ' pide «' || v_art.titulo || '» ' || v_tipo_txt
      || coalesce(' y ofrece «' || (select titulo from articulos where id = p_articulo_cambio) || '»', '') || '.');
-  perform _avisar(v_art.dueno, 'Nueva petición de ' || v_tipo_txt || ' para «' || v_art.titulo || '».', '#/prestamos');
+  perform _avisar(v_art.dueno, 'Te piden «' || v_art.titulo || '» ' || v_tipo_txt || '.', '#/prestamos');
   return v_op;
 end $$;
 

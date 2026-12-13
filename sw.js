@@ -1,9 +1,9 @@
 /*
-  Trukeka · sw.js · v0.02 · 2026-12-13
+  Trukeka · sw.js · v0.03 · 2026-12-13
   Explicación: service worker. Guarda la app en el móvil para que abra aunque la web
   de origen no cargue, y se actualiza sola en segundo plano.
 */
-const CACHE = 'trukeka-v0.02';
+const CACHE = 'trukeka-v0.03';
 const ARCHIVOS = ['./', 'index.html', 'estilos.css', 'app.js', 'config.js', 'vendor/supabase.js',
   'manifest.webmanifest', 'iconos/icono-192.png', 'iconos/icono-512.png', 'iconos/icono-180.png'];
 

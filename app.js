@@ -1,11 +1,11 @@
 /*
-  Trukeka · app.js · v0.02 · 2026-12-13
+  Trukeka · app.js · v0.03 · 2026-12-13
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
 */
 'use strict';
 
-const VERSION = 'v0.02';
+const VERSION = 'v0.03';
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
@@ -69,7 +69,7 @@ function diasHasta(d) {
   const hoy = new Date(); hoy.setHours(0, 0, 0, 0);
   return Math.round((new Date(d + 'T00:00:00') - hoy) / 86400000);
 }
-const NOMBRE_OP = { prestamo: 'Préstamo', cesion: 'Cesión', intercambio: 'Intercambio' };
+const NOMBRE_OP = { prestamo: 'Préstamo', cesion: 'Para ti', intercambio: 'Intercambio' };
 const NOMBRE_ESTADO = { disponible: 'Disponible', reservado: 'Reservado', prestado: 'Prestado', pausado: 'Pausado', retirado: 'Retirado' };
 const ESTADO_OP = { pedida: 'Pedida', reservada: 'Reservada', en_curso: 'En curso', cerrada: 'Cerrada', no_devuelto: 'No devuelto', cancelada: 'Cancelada', rechazada: 'Rechazada', caducada: 'Caducada' };
 function badge(estado) { return `<span class="estado ${esc(estado)}">${esc(NOMBRE_ESTADO[estado] || estado)}</span>`; }
@@ -281,7 +281,7 @@ async function pantallaCatalogo() {
     <div class="filtros">
       <select id="f-cat"><option value="">Todo</option><option value="puzzle">Puzzles</option><option value="libro">Libros</option></select>
       <select id="f-est"><option value="">Cualquier estado</option><option value="disponible">Disponibles</option><option value="reservado">Reservados</option><option value="prestado">Prestados</option></select>
-      <select id="f-op"><option value="">Cualquier operación</option><option value="prestamo">Préstamo</option><option value="cesion">Cesión</option><option value="intercambio">Intercambio</option></select>
+      <select id="f-op"><option value="">Cualquier operación</option><option value="prestamo">Préstamo</option><option value="cesion">Para ti</option><option value="intercambio">Intercambio</option></select>
       <select id="f-pz"><option value="">Piezas</option><option value="0-499">Menos de 500</option><option value="500-1000">500 a 1000</option><option value="1001-99999">Más de 1000</option></select>
       <select id="f-fav"><option value="">Todos</option><option value="fav">Mis favoritos</option></select>
     </div>
@@ -417,13 +417,13 @@ async function pantallaArticulo(id) {
     } else {
       acciones = `<div class="botones">`;
       if (a.operaciones.includes('prestamo')) acciones += `<button class="boton" data-pedir="prestamo" ${libres < 1 ? 'disabled' : ''}>Pedir prestado</button>`;
-      if (a.operaciones.includes('cesion')) acciones += `<button class="boton ${a.operaciones.includes('prestamo') ? 'secundario' : ''}" data-pedir="cesion" ${libres < 1 ? 'disabled' : ''}>Pedir para quedármelo</button>`;
+      if (a.operaciones.includes('cesion')) acciones += `<button class="boton ${a.operaciones.includes('prestamo') ? 'secundario' : ''}" data-pedir="cesion" ${libres < 2 ? 'disabled' : ''}>Quedármelo (2 créditos)</button>`;
       if (a.operaciones.includes('intercambio')) acciones += `<button class="boton secundario" data-pedir="intercambio">Proponer intercambio</button>`;
       acciones += `</div>`;
-      if (a.operaciones.includes('prestamo')) acciones += `<p class="ayuda">Préstamo: se retiene 1 crédito como fianza; al devolverlo, pasa al dueño. Plazo de 21 días.</p>`;
-      if (a.operaciones.includes('cesion')) acciones += `<p class="ayuda">Cesión: pasa a ser tuyo y pagas 1 crédito al entregártelo.</p>`;
-      if (a.operaciones.includes('intercambio')) acciones += `<p class="ayuda">Intercambio: ofreces un artículo tuyo; no se mueven créditos.</p>`;
-      if (libres < 1 && !a.operaciones.every(o => o === 'intercambio')) acciones += `<p class="error">No te quedan créditos libres. Presta algo para ganar más.</p>`;
+      if (a.operaciones.includes('prestamo')) acciones += `<p class="ayuda">Préstamo: se retiene 1 crédito como fianza y lo devuelves en 21 días; entonces el crédito pasa al dueño.</p>`;
+      if (a.operaciones.includes('cesion')) acciones += `<p class="ayuda">Para ti: te lo quedas para siempre y pagas 2 créditos cuando te lo entregan.</p>`;
+      if (a.operaciones.includes('intercambio')) acciones += `<p class="ayuda">Intercambio: cada uno se queda el artículo del otro; no se mueven créditos.</p>`;
+      if (libres < 2 && !a.operaciones.every(o => o === 'intercambio')) acciones += `<p class="error">Tienes ${libres} crédito${libres === 1 ? '' : 's'} libre${libres === 1 ? '' : 's'}. Presta algo para ganar más.</p>`;
     }
   } else if (['reservado', 'prestado'].includes(a.estado)) {
     acciones = `<div class="botones"><button class="boton ${enEspera ? 'discreto' : ''}" id="b-espera">${enEspera ? `Salir de la lista de espera (vas ${posEspera}º)` : 'Apuntarme a la lista de espera'}</button></div>
@@ -486,7 +486,7 @@ async function pedir(a, tipo) {
   } else {
     const txt = tipo === 'prestamo'
       ? `Pedir «${a.titulo}» prestado.\nSe retiene 1 crédito como fianza hasta que lo devuelvas.`
-      : `Pedir «${a.titulo}» para quedártelo.\nPagarás 1 crédito cuando te lo entreguen.`;
+      : `Quedarte «${a.titulo}» para siempre.\nSe retienen 2 créditos y pasan al dueño cuando te lo entregue.`;
     if (!confirm(txt)) return;
   }
   try {
@@ -555,9 +555,9 @@ async function pantallaPublicar(id) {
       </div>
       <label>Descripción (opcional)</label><textarea name="descripcion" maxlength="1000">${esc(a.descripcion)}</textarea>
       <label>Qué aceptas</label>
-      <label class="check"><input type="checkbox" name="op" value="prestamo" ${a.operaciones.includes('prestamo') ? 'checked' : ''}> Préstamo: te lo devuelven en 21 días y ganas 1 crédito</label>
-      <label class="check"><input type="checkbox" name="op" value="cesion" ${a.operaciones.includes('cesion') ? 'checked' : ''}> Cesión: se lo queda quien lo pide y te paga 1 crédito (no vuelve)</label>
-      <label class="check"><input type="checkbox" name="op" value="intercambio" ${a.operaciones.includes('intercambio') ? 'checked' : ''}> Intercambio: lo cambias por un artículo suyo, sin créditos</label>
+      <label class="check"><input type="checkbox" name="op" value="prestamo" ${a.operaciones.includes('prestamo') ? 'checked' : ''}> Préstamo: devolución en 21 días (ganas 1 crédito)</label>
+      <label class="check"><input type="checkbox" name="op" value="cesion" ${a.operaciones.includes('cesion') ? 'checked' : ''}> Para ti: quédatelo por 2 créditos (no vuelve; ganas 2)</label>
+      <label class="check"><input type="checkbox" name="op" value="intercambio" ${a.operaciones.includes('intercambio') ? 'checked' : ''}> Intercambio: por otro artículo, mutuo (sin créditos)</label>
       <p class="error" hidden></p>
       <div class="botones"><button class="boton ancho">${id ? 'Guardar cambios' : 'Publicar'}</button></div>
     </form>`;
@@ -916,7 +916,7 @@ async function pantallaCuenta() {
     q(sb.from('ajustes').select('*').single()),
   ]);
   const y = E.yo, libres = y.creditos - y.retenidos;
-  const TXT_MOV = { bienvenida: 'Bienvenida', fianza: 'Fianza retenida', liberacion: 'Fianza liberada', cobro: 'Cobro por prestar o ceder', pago: 'Pago de fianza' };
+  const TXT_MOV = { bienvenida: 'Bienvenida', fianza: 'Fianza retenida', liberacion: 'Fianza liberada', cobro: 'Cobro por prestar o dar', pago: 'Pago de fianza' };
   const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
   const instalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   vista.innerHTML = `
@@ -926,7 +926,7 @@ async function pantallaCuenta() {
       <div class="crece"><div class="cifra">${libres}</div><small>créditos libres</small></div>
       <div class="crece"><div class="cifra">${y.retenidos}</div><small>retenidos como fianza</small></div>
     </div>
-    <p class="ayuda">Ganas 1 crédito cada vez que te devuelven algo prestado o cedes un artículo.</p>
+    <p class="ayuda">Ganas 1 crédito cada vez que te devuelven algo prestado y 2 cuando das algo «para ti».</p>
     ${instalada ? '' : `<div class="tarjeta"><b>Instala Trukeka en el móvil</b>
       <p class="ayuda">${esIOS ? 'En Safari, pulsa Compartir y luego «Añadir a pantalla de inicio».' : 'Se abrirá como una app, sin barra del navegador.'}</p>
       ${E.instalar ? '<button class="boton" id="b-instalar">Instalar</button>' : ''}</div>`}
