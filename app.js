@@ -1,11 +1,11 @@
 /*
-  Trukeka · app.js · v0.04 · 2026-12-13
+  Trukeka · app.js · v0.05 · 2026-12-13
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
 */
 'use strict';
 
-const VERSION = 'v0.04';
+const VERSION = 'v0.05';
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
@@ -272,13 +272,15 @@ async function pantallaNuevaClave() {
 }
 
 /* ---------- catálogo ---------- */
-const filtros = { texto: '', categoria: '', estado: '', operacion: '', piezas: '' };
+const filtros = { texto: '', categoria: '', estado: '', operacion: '', piezas: '', pueblo: '' };
+const normal = t => (t || '').trim().toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 let cacheCatalogo = null;
 
 async function pantallaCatalogo() {
   vista.innerHTML = `
     <input type="search" id="buscar" placeholder="Buscar título, marca o autor" value="${esc(filtros.texto)}">
     <div class="filtros">
+      <select id="f-pue"><option value="">Todos los pueblos</option></select>
       <select id="f-cat"><option value="">Todo</option><option value="puzzle">Puzzles</option><option value="libro">Libros</option></select>
       <select id="f-est"><option value="">Cualquier estado</option><option value="disponible">Disponibles</option><option value="reservado">Reservados</option><option value="prestado">Prestados</option></select>
       <select id="f-op"><option value="">Cualquier operación</option><option value="prestamo">Préstamo</option><option value="cesion">Para ti</option><option value="intercambio">Intercambio</option></select>
@@ -290,17 +292,26 @@ async function pantallaCatalogo() {
   $('#f-op').value = filtros.operacion; $('#f-pz').value = filtros.piezas; $('#f-fav').value = filtros.fav || '';
   const cambia = () => {
     filtros.texto = $('#buscar').value.trim(); filtros.categoria = $('#f-cat').value; filtros.estado = $('#f-est').value;
-    filtros.operacion = $('#f-op').value; filtros.piezas = $('#f-pz').value; filtros.fav = $('#f-fav').value;
+    filtros.operacion = $('#f-op').value; filtros.piezas = $('#f-pz').value; filtros.fav = $('#f-fav').value; filtros.pueblo = $('#f-pue').value;
     pintarCatalogo();
   };
   $('#buscar').oninput = cambia; $$('.filtros select').forEach(s => s.onchange = cambia);
 
   const [articulos, favs, anuncios] = await Promise.all([
-    q(sb.from('articulos').select('*, dueno_p:perfiles!articulos_dueno_fkey(nombre)').in('estado', ['disponible', 'reservado', 'prestado']).order('creado', { ascending: false }).limit(1000)),
+    q(sb.from('articulos').select('*, dueno_p:perfiles!articulos_dueno_fkey(nombre,pueblo)').in('estado', ['disponible', 'reservado', 'prestado']).order('creado', { ascending: false }).limit(1000)),
     q(sb.from('favoritos').select('articulo').eq('usuario', E.yo.id)),
     q(sb.from('anuncios').select('*')).catch(() => []),
   ]);
   cacheCatalogo = { articulos, favs: new Set(favs.map(f => f.articulo)), anuncios };
+  // pueblos que tienen artículos, sin repetir aunque se escriban con o sin tilde
+  const pueblos = new Map();
+  articulos.forEach(a => { const p = (a.dueno_p?.pueblo || '').trim(); if (p && !pueblos.has(normal(p))) pueblos.set(normal(p), p); });
+  const sp = $('#f-pue');
+  if (sp) {
+    sp.innerHTML = '<option value="">Todos los pueblos</option>' + [...pueblos.entries()].sort((x, y) => x[1].localeCompare(y[1], 'es'))
+      .map(([k, v]) => `<option value="${esc(k)}">${esc(v)}</option>`).join('');
+    sp.value = pueblos.has(filtros.pueblo) ? filtros.pueblo : '';
+  }
   pintarCatalogo();
 }
 
@@ -313,6 +324,7 @@ function pintarCatalogo() {
     if (filtros.estado && a.estado !== filtros.estado) return false;
     if (filtros.operacion && !a.operaciones.includes(filtros.operacion)) return false;
     if (filtros.fav && !favs.has(a.id)) return false;
+    if (filtros.pueblo && normal(a.dueno_p?.pueblo) !== filtros.pueblo) return false;
     if (filtros.piezas) {
       const [min, max] = filtros.piezas.split('-').map(Number);
       if (a.categoria !== 'puzzle' || !a.piezas || a.piezas < min || a.piezas > max) return false;
@@ -341,7 +353,7 @@ function pintarCatalogo() {
       <div class="cuerpo">
         <div class="titulo">${esc(a.titulo)}</div>
         <div class="meta">${badge(a.estado)} ${a.categoria === 'puzzle' && a.piezas ? `· ${a.piezas} pzs` : ''} ${estrellas(a) ? '· ' + estrellas(a) : ''}</div>
-        <div class="meta">${a.veces_prestado ? `Prestado ${a.veces_prestado} ${a.veces_prestado === 1 ? 'vez' : 'veces'} · ` : ''}${mio ? 'Tuyo' : esc(a.dueno_p?.nombre || '')}</div>
+        <div class="meta">${a.veces_prestado ? `Prestado ${a.veces_prestado} ${a.veces_prestado === 1 ? 'vez' : 'veces'} · ` : ''}${mio ? 'Tuyo' : esc(a.dueno_p?.nombre || '')}${a.dueno_p?.pueblo ? ' · ' + esc(a.dueno_p.pueblo) : ''}</div>
       </div></a>`;
   });
   cont.innerHTML = html;
