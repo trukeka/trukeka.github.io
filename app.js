@@ -1,11 +1,11 @@
 /*
-  Trukeka · app.js · v0.08 · 2026-12-13
+  Trukeka · app.js · v0.09 · 2026-12-13
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
 */
 'use strict';
 
-const VERSION = 'v0.08';
+const VERSION = 'v0.09';
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
@@ -174,13 +174,13 @@ window.addEventListener('hashchange', () => { if (E.yo) enrutar(); else if (loca
 function enrutar() {
   const [r, id] = ruta();
   E.chatAbierto = null;
-  $$('#barra a').forEach(a => a.classList.toggle('activa', a.dataset.tab === r || (r === 'articulo' && a.dataset.tab === 'catalogo') || (r === 'chat' && a.dataset.tab === 'bandeja')));
+  $$('#barra a').forEach(a => a.classList.toggle('activa', a.dataset.tab === r || (r === 'articulo' && a.dataset.tab === 'catalogo') || (r === 'chat' && a.dataset.tab === 'bandeja') || (r === 'creditos' && a.dataset.tab === 'cuenta')));
   window.scrollTo(0, 0);
   const pantallas = {
     catalogo: pantallaCatalogo, articulo: () => pantallaArticulo(id), publicar: () => pantallaPublicar(null),
     editar: () => pantallaPublicar(id), prestamos: pantallaPrestamos, bandeja: pantallaBandeja,
     chat: () => pantallaChat(id), avisos: pantallaAvisos, perfil: () => pantallaPerfil(id),
-    cuenta: pantallaCuenta, 'nueva-clave': pantallaNuevaClave,
+    cuenta: pantallaCuenta, creditos: pantallaCreditos, 'nueva-clave': pantallaNuevaClave,
   };
   (pantallas[r] || pantallaCatalogo)().catch(fallo);
 }
@@ -303,7 +303,7 @@ async function pantallaCatalogo() {
   $('#buscar').oninput = cambia; $$('.filtros select').forEach(s => s.onchange = cambia);
 
   const [articulos, favs, anuncios] = await Promise.all([
-    q(sb.from('articulos').select('*, dueno_p:perfiles!articulos_dueno_fkey(nombre,pueblo)').or(`estado.in.(disponible,reservado,prestado),dueno.eq.${E.yo.id}`).order('creado', { ascending: false }).limit(1000)),
+    q(sb.from('articulos').select('*, dueno_p:perfiles!articulos_dueno_fkey(nombre,pueblo)').in('estado', ['disponible', 'reservado', 'prestado']).order('creado', { ascending: false }).limit(1000)),
     q(sb.from('favoritos').select('articulo').eq('usuario', E.yo.id)),
     q(sb.from('anuncios').select('*')).catch(() => []),
   ]);
@@ -726,9 +726,10 @@ async function subirFoto(archivo) {
 async function pantallaPrestamos() {
   if (ruta()[0] !== 'prestamos') return;
   const sel = '*, art:articulos!operaciones_articulo_fkey(id,titulo,fotos,categoria,en_plancha), cambio:articulos!operaciones_articulo_cambio_fkey(id,titulo), due:perfiles!operaciones_dueno_fkey(id,nombre), rec:perfiles!operaciones_receptor_fkey(id,nombre)';
-  const [ops, misVals] = await Promise.all([
+  const [ops, misVals, misArts] = await Promise.all([
     q(sb.from('operaciones').select(sel).or(`dueno.eq.${E.yo.id},receptor.eq.${E.yo.id}`).order('pedida_en', { ascending: false }).limit(300)),
     q(sb.from('val_usuarios').select('operacion').eq('autor', E.yo.id)),
+    q(sb.from('articulos').select('id,titulo,estado,categoria,fotos,piezas,autor').eq('dueno', E.yo.id).order('creado', { ascending: false })),
   ]);
   if (ruta()[0] !== 'prestamos') return;
   const valoradas = new Set(misVals.map(v => v.operacion));
@@ -771,7 +772,7 @@ async function pantallaPrestamos() {
   if (recibidas.length) html += `<h2>Peticiones para ti</h2>` + recibidas.map(o => tarjeta(o,
     `<button class="boton peque" data-acc="aceptar" data-op="${o.id}">Aceptar</button><button class="boton peligro peque" data-acc="rechazar" data-op="${o.id}">Rechazar</button>`)).join('');
   if (porValorar.length) html += `<h2>Por valorar</h2>` + porValorar.map(o => tarjeta(o, `<button class="boton peque" data-acc="valorar" data-op="${o.id}">Valorar</button>`)).join('');
-  html += `<h2>Tengo de otros</h2>` + (tengo.length ? tengo.map(o => tarjeta(o,
+  html += `<h2>De otros</h2>` + (tengo.length ? tengo.map(o => tarjeta(o,
     botonEntrega(o) +
     (o.estado === 'en_curso' && o.tipo === 'prestamo' && !o.ampliada ? `<button class="boton secundario peque" data-acc="ampliar" data-op="${o.id}">Pedir 21 días más</button>` : '') +
     (o.estado === 'reservada' ? `<button class="boton peligro peque" data-acc="cancelar" data-op="${o.id}">Cancelar</button>` : ''),
@@ -781,6 +782,13 @@ async function pantallaPrestamos() {
     (o.estado === 'en_curso' ? `<button class="boton peque" data-acc="devuelto" data-op="${o.id}" data-puzzle="${o.art?.categoria === 'puzzle' ? 1 : ''}">Confirmar devolución</button>` : '') +
     (o.estado === 'en_curso' && diasHasta(o.vence) < 0 ? `<button class="boton peligro peque" data-acc="nodevuelto" data-op="${o.id}">No devuelto</button>` : ''),
     plazo(o))).join('') : '<p class="tenue">Nada prestado ni reservado.</p>');
+  const filaArt = a => `<a class="tarjeta fila" href="#/articulo/${a.id}" style="color:inherit">
+      ${foto(a) ? `<img src="${esc(foto(a))}" alt="" style="width:48px;height:48px;object-fit:cover;border-radius:8px">` : ''}
+      <span class="crece"><b>${esc(a.titulo)}</b><br><small class="tenue">${a.categoria === 'puzzle' ? (a.piezas ? a.piezas + ' piezas' : 'Puzzle') : (a.autor || 'Libro')}</small></span>${badge(a.estado)}</a>`;
+  const publicados = misArts.filter(a => a.estado === 'disponible');
+  const pausados = misArts.filter(a => ['pausado', 'retirado'].includes(a.estado));
+  html += `<h2>Publicados (${publicados.length})</h2>` + (publicados.length ? publicados.map(filaArt).join('') : '<p class="tenue">Nada disponible ahora. <a href="#/publicar">Publicar</a></p>');
+  if (pausados.length) html += `<h2>Pausados (${pausados.length})</h2>` + pausados.map(filaArt).join('');
   if (enviadas.length) html += `<h2>Mis peticiones pendientes</h2>` + enviadas.map(o => tarjeta(o, `<button class="boton peligro peque" data-acc="cancelar" data-op="${o.id}">Cancelar</button>`, '<p class="ayuda">Esperando respuesta del dueño.</p>')).join('');
   if (pasadas.length) html += `<details><summary>Historial (${pasadas.length})</summary>` + pasadas.map(o => tarjeta(o, '')).join('') + `</details>`;
   vista.innerHTML = html;
@@ -993,41 +1001,53 @@ async function pantallaPerfil(id) {
   };
 }
 
+/* ---------- créditos ---------- */
+const TXT_MOV = { bienvenida: 'Bienvenida', fianza: 'Fianza retenida', liberacion: 'Fianza liberada', cobro: 'Cobro por prestar o dar', pago: 'Pago' };
+async function pantallaCreditos() {
+  await recargarYo();
+  const movs = await q(sb.from('movimientos').select('*, op:operaciones(articulo, importe, art:articulos!operaciones_articulo_fkey(titulo))').eq('usuario', E.yo.id).order('creado', { ascending: false }).limit(200));
+  const y = E.yo, libres = y.creditos - y.retenidos;
+  vista.innerHTML = `
+    <h1>Créditos</h1>
+    <div class="tarjeta fila">
+      <div class="crece"><div class="cifra">${libres}</div><small>libres</small></div>
+      <div class="crece"><div class="cifra">${y.retenidos}</div><small>retenidos como fianza</small></div>
+      <div class="crece"><div class="cifra">${y.creditos}</div><small>total</small></div>
+    </div>
+    <p class="ayuda">Ganas 1 crédito cada vez que te devuelven algo prestado y 2 cuando das algo «para ti».</p>
+    <h2>Movimientos</h2>
+    ${movs.length ? `<ul class="lista">${movs.map(m => `<li class="fila"><span class="crece">${TXT_MOV[m.tipo] || m.tipo}${m.op?.art ? ` <small>· ${esc(m.op.art.titulo)}</small>` : ''}<br><small class="tenue">${fechaHora(m.creado)}</small></span><b>${m.cantidad > 0 ? '+' + m.cantidad : m.cantidad < 0 ? m.cantidad : (m.tipo === 'fianza' ? '🔒 ' + (m.op?.importe || 1) : m.tipo === 'liberacion' ? '🔓 ' + (m.op?.importe || 1) : '')}</b></li>`).join('')}</ul>` : '<p class="tenue">Sin movimientos.</p>'}
+    ${movs.length === 200 ? '<p class="ayuda">Se muestran los 200 últimos.</p>' : ''}`;
+}
+
 /* ---------- mi cuenta ---------- */
 async function pantallaCuenta() {
   await recargarYo();
-  const [misArts, movs, favs, invs, ajustes] = await Promise.all([
-    q(sb.from('articulos').select('id,titulo,estado,categoria').eq('dueno', E.yo.id).order('creado', { ascending: false })),
-    q(sb.from('movimientos').select('*, op:operaciones(articulo, art:articulos!operaciones_articulo_fkey(titulo))').eq('usuario', E.yo.id).order('creado', { ascending: false }).limit(30)),
+  const [favs, invs, ajustes] = await Promise.all([
     q(sb.from('favoritos').select('articulo, a:articulos(id,titulo,estado)').eq('usuario', E.yo.id)),
     q(sb.from('invitaciones').select('*, u:perfiles!invitaciones_usado_por_fkey(nombre)').eq('creado_por', E.yo.id).order('creado', { ascending: false })),
     q(sb.from('ajustes').select('*').single()),
   ]);
   const y = E.yo, libres = y.creditos - y.retenidos;
-  const TXT_MOV = { bienvenida: 'Bienvenida', fianza: 'Fianza retenida', liberacion: 'Fianza liberada', cobro: 'Cobro por prestar o dar', pago: 'Pago de fianza' };
   const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
   const instalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   vista.innerHTML = `
     <h1>${esc(y.nombre)}</h1>
     <p class="tenue">${esc(y.pueblo)} · ${y.positivos} 👍 · ${y.negativos} 👎 · <a href="#/perfil/${y.id}">Ver mi perfil público</a></p>
-    <div class="tarjeta fila">
+    <a class="tarjeta fila" href="#/creditos" style="color:inherit">
       <div class="crece"><div class="cifra">${libres}</div><small>créditos libres</small></div>
       <div class="crece"><div class="cifra">${y.retenidos}</div><small>retenidos como fianza</small></div>
-    </div>
-    <p class="ayuda">Ganas 1 crédito cada vez que te devuelven algo prestado y 2 cuando das algo «para ti».</p>
+      <small>Movimientos ›</small>
+    </a>
     ${instalada ? '' : `<div class="tarjeta"><b>Instala Trukeka en el móvil</b>
       <p class="ayuda">${esIOS ? 'En Safari, pulsa Compartir y luego «Añadir a pantalla de inicio».' : 'Se abrirá como una app, sin barra del navegador.'}</p>
       ${E.instalar ? '<button class="boton" id="b-instalar">Instalar</button>' : ''}</div>`}
-    <h2>Mis artículos (${misArts.length})</h2>
-    ${misArts.length ? `<ul class="lista">${misArts.map(a => `<li><a href="#/articulo/${a.id}">${esc(a.titulo)}</a> ${badge(a.estado)}</li>`).join('')}</ul>` : '<p class="tenue">Aún no has publicado nada. <a href="#/publicar">Publicar</a></p>'}
     <h2>Invitar a un vecino</h2>
     ${ajustes.invitacion_obligatoria ? '<p class="ayuda">Durante la prueba solo se entra con un código. Cada código sirve una vez.</p>' : ''}
     <ul class="lista">${invs.map(i => `<li class="fila"><span class="crece codigo">${esc(i.codigo)}</span>${i.usado_por ? `<small>usado por ${esc(i.u?.nombre)}</small>` : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`).join('')}</ul>
     <div class="botones"><button class="boton secundario" id="b-inv">Crear código</button></div>
     <h2>Favoritos</h2>
     ${favs.length ? `<ul class="lista">${favs.filter(f => f.a).map(f => `<li><a href="#/articulo/${f.a.id}">${esc(f.a.titulo)}</a> ${badge(f.a.estado)}</li>`).join('')}</ul>` : '<p class="tenue">Marca con el corazón lo que te interese y te avisaremos cuando esté libre.</p>'}
-    <h2>Movimientos</h2>
-    ${movs.length ? `<ul class="lista">${movs.map(m => `<li class="fila"><span class="crece">${TXT_MOV[m.tipo] || m.tipo}${m.op?.art ? ` <small>· ${esc(m.op.art.titulo)}</small>` : ''}<br><small class="tenue">${fechaHora(m.creado)}</small></span><b>${m.cantidad > 0 ? '+' + m.cantidad : m.cantidad < 0 ? m.cantidad : ''}</b></li>`).join('')}</ul>` : ''}
     <h2>Mis datos</h2>
     <form id="f-datos">
       <label>Nombre de usuario</label><input type="text" name="nombre" maxlength="30" value="${esc(y.nombre)}" required>
