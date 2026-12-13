@@ -1,11 +1,11 @@
 /*
-  Trukeka · app.js · v0.03 · 2026-12-13
+  Trukeka · app.js · v0.04 · 2026-12-13
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
 */
 'use strict';
 
-const VERSION = 'v0.03';
+const VERSION = 'v0.04';
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
@@ -873,12 +873,13 @@ async function pantallaPerfil(id) {
   if (!id) id = E.yo.id;
   cargando();
   const [p, arts, vals, bloq] = await Promise.all([
-    q(sb.from('perfiles').select('*, aval:perfiles!perfiles_invitado_por_fkey(id,nombre)').eq('id', id).maybeSingle()),
+    q(sb.from('perfiles').select('*').eq('id', id).maybeSingle()),
     q(sb.from('articulos').select('*').eq('dueno', id).neq('estado', 'retirado').order('creado', { ascending: false })),
     q(sb.from('val_usuarios').select('*, u:perfiles!val_usuarios_autor_fkey(nombre)').eq('valorado', id).order('creado', { ascending: false }).limit(50)),
     q(sb.from('bloqueos').select('bloqueado').eq('quien', E.yo.id).eq('bloqueado', id)),
   ]);
   if (!p) { vista.innerHTML = '<p class="vacio">Usuario no encontrado.</p>'; return; }
+  p.aval = p.invitado_por ? await q(sb.from('perfiles').select('id,nombre').eq('id', p.invitado_por).maybeSingle()) : null;
   const yo = id === E.yo.id, bloqueado = bloq.length > 0;
   vista.innerHTML = `
     <h1>${esc(p.nombre)}</h1>
