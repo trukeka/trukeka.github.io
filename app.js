@@ -1,11 +1,11 @@
 /*
-  Trukeka · app.js · v0.05 · 2026-12-13
+  Trukeka · app.js · v0.06 · 2026-12-13
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
 */
 'use strict';
 
-const VERSION = 'v0.05';
+const VERSION = 'v0.06';
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
@@ -543,8 +543,12 @@ async function pantallaPublicar(id) {
     <form id="f-pub">
       <label>Fotos (hasta 4)</label>
       <div class="fotos-subidas" id="fotos"></div>
+      <input type="file" id="camara" accept="image/*" capture="environment" hidden>
       <input type="file" id="archivo" accept="image/*" hidden multiple>
-      <button type="button" class="boton secundario" id="b-foto">Añadir foto</button>
+      <div class="botones" id="b-fotos">
+        <button type="button" class="boton secundario" id="b-camara">Hacer foto</button>
+        <button type="button" class="boton discreto" id="b-foto">De la galería</button>
+      </div>
       <label>Categoría</label>
       <div class="segmentos">
         <label><input type="radio" name="categoria" value="puzzle" ${a.categoria === 'puzzle' ? 'checked' : ''} ${id ? 'disabled' : ''}><span>Puzzle</span></label>
@@ -582,11 +586,12 @@ async function pantallaPublicar(id) {
   const pintarFotos = () => {
     $('#fotos').innerHTML = fotos.map((u, i) => `<div class="mini"><img src="${esc(u)}" alt=""><button type="button" data-q="${i}" aria-label="Quitar">×</button></div>`).join('');
     $$('[data-q]').forEach(b => b.onclick = () => { fotos.splice(+b.dataset.q, 1); pintarFotos(); });
-    $('#b-foto').hidden = fotos.length >= 4;
+    $('#b-fotos').hidden = fotos.length >= 4;
   };
   pintarFotos();
   $('#b-foto').onclick = () => $('#archivo').click();
-  $('#archivo').onchange = async ev => {
+  $('#b-camara').onclick = () => $('#camara').click();
+  $('#camara').onchange = $('#archivo').onchange = async ev => {
     const archivos = Array.from(ev.target.files).slice(0, 4 - fotos.length);
     ev.target.value = '';
     for (const ar of archivos) {
