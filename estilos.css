@@ -1,7 +1,8 @@
 /*
-  Trukeka · estilos.css · v0.01 · 2026-12-13
+  Trukeka · estilos.css · v0.02 · 2026-12-19
   Explicación: estilos de la app. Colores apagados (hueso, carbón, salvia), tarjetas
   planas con borde fino, tipografía del sistema y botones grandes para el pulgar.
+  v0.02: casilla de aceptación del alta y enlaces legales.
 */
 :root {
   --hueso: #F5F3EE;
@@ -76,6 +77,9 @@ input[type=text], input[type=email], input[type=password], input[type=number], i
   border-radius: var(--radio); background: var(--papel); color: var(--carbon);
 }
 textarea { min-height: 90px; resize: vertical; }
+label.casilla { display: flex; gap: .6rem; align-items: flex-start; margin: 1rem 0 .3rem; line-height: 1.4; }
+label.casilla input { width: 22px; height: 22px; flex: none; margin: 0; accent-color: var(--salvia); }
+.enlaces-legales { text-align: center; margin-top: 1.2rem; }
 input:focus, select:focus, textarea:focus { outline: 2px solid var(--salvia-clara); border-color: var(--salvia); }
 .check { display: flex; align-items: center; gap: .6rem; margin: .5rem 0; font-size: .95rem; }
 .check input { width: 22px; height: 22px; accent-color: var(--salvia); }
