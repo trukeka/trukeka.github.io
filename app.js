@@ -1,11 +1,15 @@
 /*
-  Trukeka · app.js · v0.09 · 2026-12-13
+  Trukeka · app.js · v0.10 · 2026-12-19
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
+  v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
+  contraseña de 8, información legal y borrar cuenta en Perfil, y botón Denunciar.
 */
 'use strict';
 
-const VERSION = 'v0.09';
+const VERSION = 'v0.10';
+const NORMAS = 'v1 2026-12-19'; // versión de normas y privacidad que se acepta en el alta
+const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
@@ -39,11 +43,19 @@ function fallo(e) {
 function traducir(m) {
   if (/Invalid login credentials/i.test(m)) return 'Email o contraseña incorrectos';
   if (/User already registered/i.test(m)) return 'Ese email ya tiene cuenta';
-  if (/Password should be at least/i.test(m)) return 'La contraseña debe tener al menos 6 caracteres';
+  if (/Password should be at least/i.test(m)) return 'La contraseña debe tener al menos 8 caracteres';
   if (/Email not confirmed/i.test(m)) return 'Falta confirmar el email (revisa tu correo)';
   if (/Failed to fetch|NetworkError/i.test(m)) return 'Sin conexión. Prueba de nuevo en un momento';
   return m;
 }
+// Denunciar: abre el correo con el contacto de Trukeka y los datos de lo denunciado.
+function denunciar(que, nombre, enlace) {
+  if (!CONTACTO) { aviso('El email de contacto aún no está configurado. Mientras, puedes bloquear al usuario desde su perfil.', 5000); return; }
+  const url = location.origin + location.pathname + enlace;
+  const cuerpo = `Denuncio ${que}: ${nombre}\n${url}\n\nMotivo:\n\n\n(Enviado por ${E.yo?.nombre || ''} desde Trukeka)`;
+  location.href = `mailto:${CONTACTO}?subject=${encodeURIComponent('Denuncia en Trukeka')}&body=${encodeURIComponent(cuerpo)}`;
+}
+
 async function rpc(nombre, args) {
   const { data, error } = await sb.rpc(nombre, args);
   if (error) throw error;
@@ -207,13 +219,16 @@ function pantallaEntrar(modo = 'entrar') {
       <label>Pueblo</label><input type="text" name="pueblo" maxlength="60" list="lista-pueblos" autocomplete="off" required>
       <datalist id="lista-pueblos"></datalist>
       <label>Email</label><input type="email" name="email" autocomplete="email" required>
-      <label>Contraseña (mínimo 6 caracteres)</label><input type="password" name="clave" minlength="6" autocomplete="new-password" required>
+      <label>Contraseña (mínimo 8 caracteres)</label><input type="password" name="clave" minlength="8" autocomplete="new-password" required>
       <label>Código de invitación</label><input type="text" name="codigo" placeholder="TK-XXXXXX" autocapitalize="characters">
       <p class="ayuda">Te lo da un vecino que ya usa Trukeka, desde su Perfil.</p>
+      <label class="casilla"><input type="checkbox" name="acepto" required>
+        <span>Tengo 18 años o más y acepto las <a href="legal/normas.html" target="_blank" rel="noopener">normas de uso</a> y la <a href="legal/privacidad.html" target="_blank" rel="noopener">política de privacidad</a>.</span></label>
       <p class="error" hidden></p>
       <div class="botones"><button class="boton ancho">Crear cuenta</button></div>
       <p class="ayuda">Al entrar recibes 3 créditos. Pedir algo retiene 1 crédito como fianza hasta que lo devuelves; prestar te hace ganar créditos.</p>
     </form>
+    <p class="ayuda enlaces-legales"><a href="legal/normas.html">Normas de uso</a> · <a href="legal/privacidad.html">Privacidad</a> · <a href="legal/contacto.html">Contacto</a></p>
   </div>`;
   $$('.pestanas button').forEach(b => b.onclick = () => pantallaEntrar(b.dataset.m));
   sb.rpc('pueblos').then(({ data }) => {
@@ -246,7 +261,7 @@ function pantallaEntrar(modo = 'entrar') {
       if (problema) throw new Error(problema);
       const { data, error } = await sb.auth.signUp({
         email: fa.email.value.trim(), password: fa.clave.value,
-        options: { data: { nombre, pueblo: fa.pueblo.value.trim(), codigo }, emailRedirectTo: location.origin + location.pathname },
+        options: { data: { nombre, pueblo: fa.pueblo.value.trim(), codigo, acepta: NORMAS, acepta_en: new Date().toISOString() }, emailRedirectTo: location.origin + location.pathname },
       });
       if (error) throw error;
       if (!data.session) {
@@ -263,7 +278,7 @@ async function pantallaNuevaClave() {
   <div class="entrar">
     <div class="logo">Trukeka</div>
     <form id="f-clave">
-      <label>Nueva contraseña</label><input type="password" name="clave" minlength="6" autocomplete="new-password" required>
+      <label>Nueva contraseña</label><input type="password" name="clave" minlength="8" autocomplete="new-password" required>
       <div class="botones"><button class="boton ancho">Guardar</button></div>
     </form>
   </div>`;
@@ -465,6 +480,7 @@ async function pantallaArticulo(id) {
       <div class="crece"><a href="#/perfil/${a.dueno}"><b>${esc(a.dueno_p.nombre)}</b></a><br><small>${esc(a.dueno_p.pueblo)} · ${a.dueno_p.positivos} 👍 · ${a.dueno_p.negativos} 👎</small></div>
       ${mio ? '' : `<button class="boton secundario peque" id="b-escribir">Escribir</button>`}
     </div>
+    ${mio ? '' : `<p class="ayuda"><a href="#" id="b-denunciar">Denunciar este artículo</a></p>`}
     <h2>Valoraciones del artículo</h2>
     ${vals.length ? `<ul class="lista">${vals.map(v => `<li>${'★'.repeat(v.estrellas)}${'☆'.repeat(5 - v.estrellas)} · <b>${esc(v.u?.nombre)}</b><br>${esc(v.comentario)}</li>`).join('')}</ul>` : '<p class="tenue">Todavía sin valoraciones.</p>'}
     <h2>Historial</h2>
@@ -491,6 +507,8 @@ async function pantallaArticulo(id) {
   if (bw) bw.onclick = async () => {
     try { const c = await rpc('abrir_conversacion', { p_otro: a.dueno, p_articulo: a.id }); location.hash = '#/chat/' + c; } catch (e) { fallo(e); }
   };
+  const bd = $('#b-denunciar');
+  if (bd) bd.onclick = ev => { ev.preventDefault(); denunciar('el artículo', a.titulo, '#/articulo/' + a.id); };
 }
 
 async function pedir(a, tipo) {
@@ -911,6 +929,7 @@ async function pantallaChat(id) {
         ${c.art ? `<br><a href="#/articulo/${c.art.id}"><small>${esc(c.art.titulo)}</small></a> ${badge(c.art.estado)}` : ''}
         ${op ? `<br><small class="tenue">${NOMBRE_OP[op.tipo]} · ${ESTADO_OP[op.estado]}</small>` : ''}
       </div>
+      <button class="boton discreto peque" id="b-denunciar">Denunciar</button>
     </div>
     ${accion ? `<div class="botones">${accion}</div>` : ''}
     <div class="mensajes" id="mensajes"></div>
@@ -918,6 +937,7 @@ async function pantallaChat(id) {
       <textarea name="t" placeholder="Escribe para quedar…" rows="1" maxlength="2000" required></textarea>
       <button class="boton" aria-label="Enviar">Enviar</button>
     </form>`;
+  $('#b-denunciar').onclick = () => denunciar('la conversación con', otro.nombre, '#/chat/' + id);
   msgs.forEach(m => pintarMensaje(m, false));
   window.scrollTo(0, document.body.scrollHeight);
   rpc('marcar_leidos', { p_conv: id }).then(refrescarGlobos).catch(() => {});
@@ -982,7 +1002,8 @@ async function pantallaPerfil(id) {
     ${p.aval ? `<p>Avalado por <a href="#/perfil/${p.aval.id}">${esc(p.aval.nombre)}</a></p>` : ''}
     ${yo ? `<div class="botones"><a class="boton secundario" href="#/cuenta">Mi cuenta</a></div>` : `<div class="botones">
       ${bloqueado ? '' : `<button class="boton" id="b-esc">Escribir</button>`}
-      <button class="boton ${bloqueado ? 'secundario' : 'discreto'}" id="b-bloq">${bloqueado ? 'Desbloquear' : 'Bloquear'}</button></div>`}
+      <button class="boton ${bloqueado ? 'secundario' : 'discreto'}" id="b-bloq">${bloqueado ? 'Desbloquear' : 'Bloquear'}</button>
+      <button class="boton discreto" id="b-denunciar">Denunciar</button></div>`}
     <h2>Artículos (${arts.length})</h2>
     ${arts.length ? `<div class="rejilla">${arts.map(a => `<a class="articulo" href="#/articulo/${a.id}">
       <div class="foto">${foto(a) ? `<img src="${esc(foto(a))}" alt="" loading="lazy">` : (a.categoria === 'puzzle' ? 'Puzzle' : 'Libro')}</div>
@@ -991,6 +1012,8 @@ async function pantallaPerfil(id) {
     ${vals.filter(v => v.comentario).length ? `<ul class="lista">${vals.filter(v => v.comentario).map(v => `<li>${v.positivo ? '👍' : '👎'} <b>${esc(v.u?.nombre)}</b>: ${esc(v.comentario)}</li>`).join('')}</ul>` : '<p class="tenue">Sin comentarios.</p>'}`;
   const be = $('#b-esc');
   if (be) be.onclick = async () => { try { location.hash = '#/chat/' + await rpc('abrir_conversacion', { p_otro: id, p_articulo: null }); } catch (e) { fallo(e); } };
+  const bd = $('#b-denunciar');
+  if (bd) bd.onclick = () => denunciar('al usuario', p.nombre, '#/perfil/' + id);
   const bb = $('#b-bloq');
   if (bb) bb.onclick = async () => {
     try {
@@ -1055,11 +1078,18 @@ async function pantallaCuenta() {
       <div class="botones"><button class="boton secundario">Guardar datos</button></div>
     </form>
     <form id="f-clave2">
-      <label>Nueva contraseña</label><input type="password" name="clave" minlength="6" autocomplete="new-password" required>
+      <label>Nueva contraseña</label><input type="password" name="clave" minlength="8" autocomplete="new-password" required>
       <div class="botones"><button class="boton secundario">Cambiar contraseña</button></div>
     </form>
     <div class="botones"><button class="boton discreto ancho" id="b-salir">Cerrar sesión</button></div>
-    <p class="ayuda" style="text-align:center">Trukeka ${VERSION} · sin moderación: la app solo pone en contacto a los vecinos.</p>`;
+    <h2>Información legal</h2>
+    <ul class="lista">
+      <li><a href="legal/normas.html">Normas de uso</a></li>
+      <li><a href="legal/privacidad.html">Política de privacidad</a></li>
+      <li><a href="legal/contacto.html">Contacto y soporte</a></li>
+    </ul>
+    <div class="botones"><button class="boton peligro ancho" id="b-borrar">Borrar mi cuenta</button></div>
+    <p class="ayuda" style="text-align:center">Trukeka ${VERSION} · la app solo pone en contacto a los vecinos; atendemos denuncias.</p>`;
   $('#b-inv').onclick = async () => { try { await rpc('crear_invitacion'); pantallaCuenta(); } catch (e) { fallo(e); } };
   $$('[data-comp]').forEach(b => b.onclick = async () => {
     const codigo = b.dataset.comp, url = location.origin + location.pathname;
@@ -1084,6 +1114,23 @@ async function pantallaCuenta() {
     if (error) fallo(error); else { aviso('Contraseña cambiada'); ev.target.reset(); }
   };
   $('#b-salir').onclick = async () => { await sb.auth.signOut(); location.hash = ''; };
+  $('#b-borrar').onclick = () => borrarCuenta();
+}
+
+// Borrar la cuenta: comprueba que no haya nada en marcha, borra las fotos del usuario
+// y después la cuenta con todo lo suyo (función borrar_cuenta de Supabase).
+async function borrarCuenta() {
+  try { await rpc('borrar_cuenta', { p_comprobar: true }); } catch (e) { fallo(e); return; }
+  const texto = prompt('Se borrarán tu cuenta, tus artículos con sus fotos, préstamos, valoraciones, conversaciones y créditos. No se puede deshacer.\n\nEscribe BORRAR para confirmar.');
+  if ((texto || '').trim().toUpperCase() !== 'BORRAR') { if (texto !== null) aviso('No se ha borrado nada'); return; }
+  cargando();
+  try {
+    const { data: fotos } = await sb.storage.from('fotos').list(E.yo.id, { limit: 1000 });
+    if (fotos && fotos.length) await sb.storage.from('fotos').remove(fotos.map(f => `${E.yo.id}/${f.name}`));
+    await rpc('borrar_cuenta', { p_comprobar: false });
+    await sb.auth.signOut().catch(() => {});
+    vista.innerHTML = `<div class="entrar"><div class="logo">Trukeka</div><div class="tarjeta"><p>Tu cuenta y todos tus datos se han borrado. Gracias por haber participado.</p></div><button class="boton ancho" onclick="location.hash='';location.reload()">Salir</button></div>`;
+  } catch (e) { fallo(e); pantallaCuenta(); }
 }
 
 iniciar();

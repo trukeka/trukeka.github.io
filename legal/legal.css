@@ -1,0 +1,18 @@
+/*
+  Trukeka · legal/legal.css · v0.01 · 2026-12-19
+  Explicación: estilo de las páginas legales, con los mismos colores que la app.
+*/
+:root { --hueso: #F5F3EE; --papel: #FBFAF7; --carbon: #2E2E2E; --piedra: #8A8A85; --linea: #DEDAD2; --salvia-osc: #557459; }
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--hueso); color: var(--carbon); }
+body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+main { max-width: 720px; margin: 0 auto; padding: 1.2rem 1rem 3rem; }
+a { color: var(--salvia-osc); }
+h1 { font-size: 1.4rem; margin: .4rem 0 .3rem; }
+h2 { font-size: 1.08rem; margin: 1.6rem 0 .5rem; }
+p, li { margin: .35rem 0; }
+.tenue { color: var(--piedra); font-size: .9rem; }
+.volver { display: inline-block; margin-bottom: .6rem; }
+table { border-collapse: collapse; width: 100%; font-size: .92rem; background: var(--papel); }
+th, td { border: 1px solid var(--linea); padding: .45rem .55rem; text-align: left; vertical-align: top; }
+nav.pie { margin-top: 2.4rem; padding-top: 1rem; border-top: 1px solid var(--linea); font-size: .9rem; display: flex; flex-wrap: wrap; gap: .4rem 1rem; }
