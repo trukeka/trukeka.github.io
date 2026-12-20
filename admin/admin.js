@@ -1,0 +1,477 @@
+/*
+  Trukeka · admin/admin.js · v0.01 · 2026-12-20
+  Explicación: panel de administración. Entrada con email y contraseña (sesión propia,
+  separada de la app) y pestañas: resumen, denuncias, usuarios, artículos, préstamos,
+  invitaciones, créditos y registro. Todo pasa por funciones admin_* de Supabase, que
+  comprueban en el servidor que la cuenta es administradora y anotan cada decisión.
+*/
+'use strict';
+
+const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
+const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
+  auth: { persistSession: true, autoRefreshToken: true, storageKey: 'trukeka-admin' },
+});
+const $ = (s, r = document) => r.querySelector(s);
+const $$ = (s, r = document) => Array.from(r.querySelectorAll(s));
+const vista = $('#vista');
+const APP = location.origin + location.pathname.replace(/admin\/?(index\.html)?$/, '');
+
+/* ---------- utilidades ---------- */
+function esc(t) {
+  return String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function aviso(texto, ms = 3200) {
+  const el = $('#aviso-flotante');
+  el.textContent = texto; el.hidden = false;
+  clearTimeout(aviso.t); aviso.t = setTimeout(() => { el.hidden = true; }, ms);
+}
+function fallo(e) {
+  console.error(e);
+  aviso((e && (e.message || e.error_description)) || 'Algo ha fallado', 5000);
+}
+async function rpc(nombre, args) {
+  const { data, error } = await sb.rpc(nombre, args);
+  if (error) throw error;
+  return data;
+}
+function fecha(d) {
+  if (!d) return '—';
+  const x = new Date(d.length === 10 ? d + 'T12:00:00' : d);
+  return x.toLocaleDateString('es-ES', { day: 'numeric', month: 'short', year: '2-digit' });
+}
+function fechaHora(d) {
+  if (!d) return '—';
+  return new Date(d).toLocaleString('es-ES', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+}
+const sinFecha = d => d && new Date(d).getFullYear() - new Date().getFullYear() > 50;
+const suspendido = u => u.suspendido_hasta && new Date(u.suspendido_hasta) > new Date();
+function estadoCuenta(u) {
+  if (!suspendido(u)) return '';
+  return sinFecha(u.suspendido_hasta) ? '<span class="etiqueta-roja">Bloqueado</span>'
+    : `<span class="etiqueta-ocre">Suspendido hasta ${fecha(u.suspendido_hasta)}</span>`;
+}
+const normal = t => (t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+const NOMBRE_OP = { prestamo: 'Préstamo', cesion: 'Para ti', intercambio: 'Intercambio' };
+const ESTADO_OP = { pedida: 'Pedida', reservada: 'Reservada', en_curso: 'En curso', cerrada: 'Completada', no_devuelto: 'No devuelto', cancelada: 'Cancelada', rechazada: 'Rechazada', caducada: 'Caducada' };
+const NOMBRE_ESTADO = { disponible: 'Disponible', reservado: 'Reservado', prestado: 'Prestado', pausado: 'Pausado', retirado: 'Retirado' };
+const TIPO_DEN = { articulo: 'Artículo', usuario: 'Usuario', chat: 'Conversación' };
+const DECISION = { ocultar: 'Artículo ocultado', suspender: 'Cuenta suspendida', bloquear: 'Cuenta bloqueada', archivar: 'Archivada sin medidas' };
+const TXT_MOV = { bienvenida: 'Bienvenida', fianza: 'Fianza retenida', liberacion: 'Fianza liberada', cobro: 'Cobro', pago: 'Pago', ajuste: 'Ajuste manual' };
+const ACCION = { ocultar: 'Ocultar artículo', mostrar: 'Mostrar artículo', suspender: 'Suspender', bloquear: 'Bloquear', levantar_suspension: 'Levantar suspensión',
+  resolver_denuncia: 'Resolver denuncia', ver_chat: 'Leer conversación denunciada', ajustar_creditos: 'Ajustar créditos',
+  crear_invitaciones: 'Crear invitaciones', ajuste: 'Cambiar ajuste' };
+
+// Hoja inferior con un formulario (misma idea que en la app)
+function hoja(html, alEnviar) {
+  const capa = document.createElement('div');
+  capa.style.cssText = 'position:fixed;inset:0;background:rgba(46,46,46,.35);z-index:60;display:flex;align-items:flex-end;justify-content:center';
+  capa.innerHTML = `<form class="tarjeta" style="width:100%;max-width:520px;margin:0;border-radius:14px 14px 0 0;max-height:85vh;overflow:auto;padding-bottom:calc(1rem + env(safe-area-inset-bottom))">${html}
+    <div class="botones"><button class="boton">Confirmar</button><button type="button" class="boton secundario" data-x>Cancelar</button></div></form>`;
+  document.body.appendChild(capa);
+  const f = $('form', capa);
+  $('[data-x]', capa).onclick = () => capa.remove();
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    const b = $('button', f); b.disabled = true;
+    try { await alEnviar(f); capa.remove(); } catch (e) { fallo(e); b.disabled = false; }
+  };
+  return f;
+}
+
+/* ---------- entrada ---------- */
+async function iniciar() {
+  const { data: { session } } = await sb.auth.getSession();
+  if (!session) return pantallaEntrar();
+  let esAdmin = false;
+  try { esAdmin = await rpc('soy_admin'); } catch (e) { fallo(e); }
+  if (!esAdmin) {
+    await sb.auth.signOut();
+    return pantallaEntrar('Esta cuenta no tiene acceso al panel de administración.');
+  }
+  $('#cabecera').hidden = false; $('#pestanas').hidden = false;
+  contarDenuncias();
+  enrutar();
+}
+
+function pantallaEntrar(error = '') {
+  $('#cabecera').hidden = true; $('#pestanas').hidden = true;
+  vista.innerHTML = `<div class="entrar">
+    <div class="logo">Trukeka</div>
+    <p class="tenue">Panel de administración</p>
+    <form id="f-entrar">
+      <label>Email</label><input type="email" name="email" autocomplete="username" required>
+      <label>Contraseña</label><input type="password" name="clave" autocomplete="current-password" required>
+      <p class="error" ${error ? '' : 'hidden'}>${esc(error)}</p>
+      <div class="botones"><button class="boton ancho">Entrar</button></div>
+      <p class="ayuda">Esta sesión es independiente de la app: salir de aquí no te saca de la app, y al revés.</p>
+    </form></div>`;
+  const f = $('#f-entrar');
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    const btn = $('button', f), err = $('.error', f);
+    btn.disabled = true; err.hidden = true;
+    const { error: e } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.clave.value });
+    btn.disabled = false;
+    if (e) { err.textContent = /Invalid login/i.test(e.message) ? 'Email o contraseña incorrectos' : e.message; err.hidden = false; return; }
+    iniciar();
+  };
+}
+$('#b-salir').onclick = async () => { await sb.auth.signOut(); location.hash = ''; pantallaEntrar(); };
+
+async function contarDenuncias() {
+  try {
+    const r = await rpc('admin_resumen');
+    const el = $('#n-denuncias');
+    el.hidden = !r.denuncias_pendientes; el.textContent = r.denuncias_pendientes;
+    return r;
+  } catch (e) { return null; }
+}
+
+/* ---------- enrutado ---------- */
+const PANTALLAS = {
+  resumen: pantallaResumen, denuncias: pantallaDenuncias, usuarios: pantallaUsuarios, articulos: pantallaArticulos,
+  prestamos: pantallaPrestamos, invitaciones: pantallaInvitaciones, creditos: pantallaCreditos, registro: pantallaRegistro,
+};
+function enrutar() {
+  const r = location.hash.replace(/^#\/?/, '') || 'resumen';
+  $$('#pestanas a').forEach(a => a.classList.toggle('activa', a.getAttribute('href') === '#' + r));
+  const activa = $('#pestanas a.activa'); if (activa) activa.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  vista.innerHTML = '<p class="vacio">Cargando…</p>';
+  (PANTALLAS[r] || pantallaResumen)().catch(e => { fallo(e); vista.innerHTML = `<p class="vacio">${esc(e.message || 'Error')}</p>`; });
+}
+window.addEventListener('hashchange', () => { if (!$('#pestanas').hidden) enrutar(); });
+
+/* ---------- resumen ---------- */
+function cifra(n, texto, alerta) {
+  return `<div class="tarjeta ${alerta && n ? 'alerta' : ''}"><div class="cifra">${n ?? 0}</div><small>${texto}</small></div>`;
+}
+async function pantallaResumen() {
+  const r = await contarDenuncias();
+  if (!r) throw new Error('No se ha podido cargar el resumen');
+  const ae = r.articulos_estado || {}, oe = r.ops_estado || {}, ot = r.ops_tipo || {}, ac = r.articulos_categoria || {};
+  const completados = oe.cerrada || 0;
+  const maxPrest = Math.max(1, ...(r.mas_prestados || []).map(a => a.veces_prestado));
+  vista.innerHTML = `
+    <h1>Resumen</h1>
+    ${r.denuncias_pendientes ? `<a class="tarjeta fila" href="#denuncias" style="color:inherit"><span class="crece"><b>${r.denuncias_pendientes} denuncia${r.denuncias_pendientes === 1 ? '' : 's'} pendiente${r.denuncias_pendientes === 1 ? '' : 's'}</b></span><small>Revisar ›</small></a>` : ''}
+    <h2>Usuarios</h2>
+    <div class="cifras">
+      ${cifra(r.usuarios, 'usuarios')}
+      ${cifra(r.usuarios_7d, 'altas en 7 días')}
+      ${cifra(r.usuarios_30d, 'altas en 30 días')}
+      ${cifra(r.activos_30d, 'han entrado en 30 días')}
+      ${cifra(r.pueblos, 'pueblos')}
+      ${cifra(r.suspendidos, 'suspendidos o bloqueados', true)}
+    </div>
+    <h2>Artículos</h2>
+    <div class="cifras">
+      ${cifra(r.articulos, 'publicados')}
+      ${cifra(ac.puzzle, 'puzzles')}
+      ${cifra(ac.libro, 'libros')}
+      ${cifra(ae.disponible, 'disponibles')}
+      ${cifra((ae.reservado || 0) + (ae.prestado || 0), 'reservados o prestados')}
+      ${cifra(ae.pausado, 'pausados')}
+      ${cifra(r.ocultos, 'ocultos por moderación', true)}
+    </div>
+    <h2>Préstamos e intercambios</h2>
+    <div class="cifras">
+      ${cifra(oe.pedida, 'peticiones pendientes')}
+      ${cifra(oe.reservada, 'reservados (sin entregar)')}
+      ${cifra(oe.en_curso, 'en curso')}
+      ${cifra(r.retrasados, 'con la devolución vencida', true)}
+      ${cifra(completados, 'completados')}
+      ${cifra(r.completados_30d, 'completados en 30 días')}
+      ${cifra(oe.no_devuelto, 'no devueltos', true)}
+      ${cifra((oe.cancelada || 0) + (oe.rechazada || 0) + (oe.caducada || 0), 'cancelados, rechazados o caducados')}
+    </div>
+    <p class="ayuda">Entregados por tipo: ${esc(NOMBRE_OP.prestamo)} ${ot.prestamo || 0} · ${esc(NOMBRE_OP.cesion)} ${ot.cesion || 0} · ${esc(NOMBRE_OP.intercambio)} ${ot.intercambio || 0}</p>
+    <h2>Comunidad</h2>
+    <div class="cifras">
+      ${cifra(r.mensajes_7d, 'mensajes en 7 días')}
+      ${cifra(r.valoraciones_pos, 'valoraciones 👍')}
+      ${cifra(r.valoraciones_neg, 'valoraciones 👎')}
+      ${cifra(r.creditos_total - r.creditos_retenidos, 'créditos libres en total')}
+      ${cifra(r.creditos_retenidos, 'créditos retenidos (fianzas)')}
+      ${cifra(r.invitaciones_usadas, 'invitaciones usadas')}
+      ${cifra(r.denuncias_total, 'denuncias en total')}
+    </div>
+    ${(r.mas_prestados || []).length ? `<h2>Más prestados</h2><ul class="lista barras">${r.mas_prestados.map(a => `
+      <li><a class="crece" href="${APP}#/articulo/${a.id}" target="_blank" rel="noopener">${esc(a.titulo)}</a>
+      <span class="barra" style="width:${Math.round(80 * a.veces_prestado / maxPrest)}px"></span><b>${a.veces_prestado}</b></li>`).join('')}</ul>` : ''}`;
+}
+
+/* ---------- denuncias ---------- */
+let filtroDenuncias = 'pendiente';
+async function pantallaDenuncias() {
+  const lista = await rpc('admin_denuncias');
+  const pend = lista.filter(d => d.estado === 'pendiente').length;
+  const ver = lista.filter(d => filtroDenuncias === 'todas' || d.estado === filtroDenuncias);
+  vista.innerHTML = `
+    <h1>Denuncias</h1>
+    <div class="segmentos">
+      <label><input type="radio" name="fd" value="pendiente" ${filtroDenuncias === 'pendiente' ? 'checked' : ''}><span>Pendientes (${pend})</span></label>
+      <label><input type="radio" name="fd" value="resuelta" ${filtroDenuncias === 'resuelta' ? 'checked' : ''}><span>Resueltas</span></label>
+      <label><input type="radio" name="fd" value="todas" ${filtroDenuncias === 'todas' ? 'checked' : ''}><span>Todas</span></label>
+    </div>
+    <p class="ayuda">Al resolver, el denunciante y el afectado reciben un aviso en la app con tu motivo. Todo queda en el Registro.</p>
+    ${ver.length ? ver.map(fichaDenuncia).join('') : '<p class="vacio">No hay denuncias aquí.</p>'}`;
+  $$('[name=fd]').forEach(r => r.onchange = () => { filtroDenuncias = r.value; pantallaDenuncias().catch(fallo); });
+  $$('[data-chat]').forEach(b => b.onclick = () => verChat(Number(b.dataset.chat), b));
+  $$('[data-resolver]').forEach(b => b.onclick = () => resolver(lista.find(d => d.id === Number(b.dataset.resolver))));
+}
+function fichaDenuncia(d) {
+  let objeto = '';
+  if (d.tipo === 'articulo') objeto = d.articulo ? `<a href="${APP}#/articulo/${d.articulo}" target="_blank" rel="noopener">${esc(d.articulo_titulo || d.resumen)}</a>${d.articulo_oculto ? ' <span class="etiqueta-roja">Oculto</span>' : ''}` : `${esc(d.resumen)} <small>(ya no existe)</small>`;
+  else if (d.tipo === 'usuario') objeto = esc(d.denunciado_nombre || d.resumen);
+  else objeto = esc(d.resumen);
+  return `<div class="tarjeta ficha">
+    <div class="cab"><span class="chip">${TIPO_DEN[d.tipo]}</span><b>${objeto}</b>
+      ${d.estado === 'pendiente' ? '<span class="etiqueta-ocre">Pendiente</span>' : `<small>${esc(DECISION[d.decision] || d.decision)} · ${fechaHora(d.resuelta_en)}</small>`}</div>
+    <div class="meta">${fechaHora(d.creado)} · denuncia <b>${esc(d.denunciante_nombre || 'cuenta borrada')}</b>
+      · afectado <b>${esc(d.denunciado_nombre || 'cuenta borrada')}</b>${d.denunciado_suspendido && new Date(d.denunciado_suspendido) > new Date() ? ' <span class="etiqueta-roja">suspendido</span>' : ''}
+      ${d.previas > 1 ? ` · <b>${d.previas}</b> denuncias contra esta persona` : ''}</div>
+    <div class="motivo">${esc(d.motivo)}</div>
+    ${d.explicacion ? `<p class="meta">Decisión: ${esc(d.explicacion)}</p>` : ''}
+    <div class="chat-admin" id="chat-${d.id}" hidden></div>
+    <div class="botones">
+      ${d.tipo === 'chat' && d.conversacion ? `<button class="boton secundario peque" data-chat="${d.id}">Leer esta conversación</button>` : ''}
+      ${d.estado === 'pendiente' ? `<button class="boton peque" data-resolver="${d.id}">Resolver</button>` : ''}
+    </div></div>`;
+}
+async function verChat(id, boton) {
+  const caja = $('#chat-' + id);
+  if (!caja.hidden) { caja.hidden = true; return; }
+  try {
+    const msgs = await rpc('admin_ver_chat', { p_denuncia: id });
+    caja.innerHTML = msgs.length ? msgs.map(m => `<p><small class="tenue">${fechaHora(m.creado)} · <b>${esc(m.autor)}</b></small><br>${esc(m.texto)}</p>`).join('') : '<p class="tenue">Sin mensajes.</p>';
+    caja.hidden = false; boton.textContent = 'Ocultar conversación';
+  } catch (e) { fallo(e); }
+}
+function resolver(d) {
+  const opciones = [
+    d.tipo === 'articulo' && d.articulo ? ['ocultar', 'Ocultar el artículo'] : null,
+    d.denunciado ? ['suspender', 'Suspender la cuenta unos días'] : null,
+    d.denunciado ? ['bloquear', 'Bloquear la cuenta (sin fecha)'] : null,
+    ['archivar', 'Archivar sin hacer nada'],
+  ].filter(Boolean);
+  const f = hoja(`<h2 style="margin-top:0">Resolver denuncia</h2>
+    <p class="ayuda">${esc(TIPO_DEN[d.tipo])}: ${esc(d.resumen)}. Afectado: ${esc(d.denunciado_nombre || '—')}.</p>
+    <div class="segmentos" style="flex-direction:column">${opciones.map(([v, t], i) => `<label><input type="radio" name="decision" value="${v}" ${i === 0 ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>
+    <div id="dias-caja"><label>Días de suspensión</label><input type="number" name="dias" min="1" max="365" value="7"></div>
+    <label>Motivo de la decisión (lo reciben los dos)</label>
+    <textarea name="explicacion" maxlength="500" required minlength="3" placeholder="Ej.: la foto no corresponde al artículo; incumple el punto 4 de las normas."></textarea>`,
+  async f => {
+    await rpc('admin_resolver', { p_denuncia: d.id, p_decision: f.decision.value, p_explicacion: f.explicacion.value.trim(), p_dias: Number(f.dias.value) || 7 });
+    aviso('Denuncia resuelta y avisos enviados'); pantallaDenuncias().catch(fallo); contarDenuncias();
+  });
+  const ponerDias = () => { $('#dias-caja', f).hidden = f.decision.value !== 'suspender'; };
+  $$('[name=decision]', f).forEach(r => r.onchange = ponerDias); ponerDias();
+}
+
+/* ---------- usuarios ---------- */
+let cacheUsuarios = [], buscarUsuarios = '', filtroUsuarios = '';
+async function pantallaUsuarios() {
+  cacheUsuarios = await rpc('admin_usuarios');
+  vista.innerHTML = `
+    <h1>Usuarios (${cacheUsuarios.length})</h1>
+    <div class="buscar">
+      <input type="search" id="bu" placeholder="Buscar nombre, email o pueblo" value="${esc(buscarUsuarios)}">
+      <select id="fu"><option value="">Todos</option><option value="susp">Suspendidos o bloqueados</option><option value="den">Con denuncias</option><option value="neg">Con valoraciones 👎</option></select>
+    </div>
+    <div id="lista-usuarios"></div>`;
+  $('#fu').value = filtroUsuarios;
+  $('#bu').oninput = e => { buscarUsuarios = e.target.value; pintarUsuarios(); };
+  $('#fu').onchange = e => { filtroUsuarios = e.target.value; pintarUsuarios(); };
+  pintarUsuarios();
+}
+function pintarUsuarios() {
+  const t = normal(buscarUsuarios);
+  const ver = cacheUsuarios.filter(u =>
+    (!t || normal(`${u.nombre} ${u.email} ${u.pueblo}`).includes(t)) &&
+    (filtroUsuarios !== 'susp' || suspendido(u)) && (filtroUsuarios !== 'den' || u.denuncias > 0) && (filtroUsuarios !== 'neg' || u.negativos > 0));
+  $('#lista-usuarios').innerHTML = ver.length ? ver.map(u => `<div class="tarjeta ficha">
+    <div class="cab"><b>${esc(u.nombre)}</b>${u.es_admin ? '<span class="chip">admin</span>' : ''} ${estadoCuenta(u)}</div>
+    <div class="meta">${esc(u.email || '')} · ${esc(u.pueblo || 'sin pueblo')}</div>
+    <div class="meta">Alta ${fecha(u.creado)} · último acceso ${fecha(u.ultimo_acceso)}${u.invitado_por ? ` · invitado por ${esc(u.invitado_por)}` : ''}</div>
+    <div class="meta">${u.creditos - u.retenidos} créditos libres${u.retenidos ? ` + ${u.retenidos} retenidos` : ''} · ${u.positivos} 👍 ${u.negativos} 👎 · ${u.articulos} artículos · ${u.operaciones} préstamos${u.denuncias ? ` · <b>${u.denuncias} denuncias</b>` : ''}</div>
+    ${suspendido(u) && u.motivo_suspension ? `<div class="motivo">${esc(u.motivo_suspension)}</div>` : ''}
+    <div class="botones">
+      <a class="boton discreto peque" href="${APP}#/perfil/${u.id}" target="_blank" rel="noopener">Ver perfil</a>
+      <button class="boton secundario peque" data-cred="${u.id}">Créditos</button>
+      ${u.es_admin ? '' : suspendido(u) ? `<button class="boton secundario peque" data-levantar="${u.id}">Levantar suspensión</button>`
+        : `<button class="boton peligro peque" data-susp="${u.id}">Suspender o bloquear</button>`}
+    </div></div>`).join('') : '<p class="vacio">Nadie coincide.</p>';
+  const porId = id => cacheUsuarios.find(u => u.id === id);
+  $$('[data-susp]').forEach(b => b.onclick = () => dialogoSuspender(porId(b.dataset.susp)));
+  $$('[data-levantar]').forEach(b => b.onclick = () => {
+    const u = porId(b.dataset.levantar);
+    hoja(`<h2 style="margin-top:0">Levantar la suspensión de ${esc(u.nombre)}</h2>
+      <label>Motivo (queda en el registro)</label><input type="text" name="motivo" maxlength="300" required>`,
+    async f => { await rpc('admin_suspender', { p_usuario: u.id, p_dias: 0, p_motivo: f.motivo.value.trim() }); aviso('Cuenta reactivada'); pantallaUsuarios().catch(fallo); });
+  });
+  $$('[data-cred]').forEach(b => b.onclick = () => dialogoCreditos(porId(b.dataset.cred), pantallaUsuarios));
+}
+function dialogoSuspender(u) {
+  const f = hoja(`<h2 style="margin-top:0">Suspender a ${esc(u.nombre)}</h2>
+    <p class="ayuda">No podrá entrar, se cierran sus sesiones, sus artículos salen del catálogo y sus peticiones pendientes se anulan. Si viene de una denuncia, mejor resuélvela desde Denuncias.</p>
+    <div class="segmentos"><label><input type="radio" name="modo" value="dias" checked><span>Unos días</span></label><label><input type="radio" name="modo" value="siempre"><span>Bloquear sin fecha</span></label></div>
+    <div id="dias-caja"><label>Días</label><input type="number" name="dias" min="1" max="365" value="7"></div>
+    <label>Motivo</label><textarea name="motivo" maxlength="500" required minlength="3"></textarea>
+    <p class="ayuda">Al intentar entrar verá que su cuenta está suspendida${CONTACTO ? ` y que puede escribir a ${esc(CONTACTO)} para conocer el motivo o recurrir` : ''}.</p>`,
+  async f => {
+    await rpc('admin_suspender', { p_usuario: u.id, p_dias: f.modo.value === 'siempre' ? null : (Number(f.dias.value) || 7), p_motivo: f.motivo.value.trim() });
+    aviso('Cuenta suspendida'); pantallaUsuarios().catch(fallo);
+  });
+  $$('[name=modo]', f).forEach(r => r.onchange = () => { $('#dias-caja', f).hidden = f.modo.value !== 'dias'; });
+}
+function dialogoCreditos(u, despues) {
+  hoja(`<h2 style="margin-top:0">Ajustar créditos de ${esc(u.nombre)}</h2>
+    <p class="ayuda">Ahora: ${u.creditos - u.retenidos} libres y ${u.retenidos} retenidos. Usa un número negativo para quitar.</p>
+    <label>Cantidad</label><input type="number" name="cantidad" min="-50" max="50" step="1" required>
+    <label>Motivo (lo verá en sus avisos)</label><input type="text" name="motivo" maxlength="200" required minlength="3">`,
+  async f => {
+    await rpc('admin_ajustar_creditos', { p_usuario: u.id, p_cantidad: Number(f.cantidad.value), p_motivo: f.motivo.value.trim() });
+    aviso('Créditos ajustados'); despues().catch(fallo);
+  });
+}
+
+/* ---------- artículos ---------- */
+let cacheArticulos = [], buscarArticulos = '', filtroArticulos = '';
+async function pantallaArticulos() {
+  cacheArticulos = await rpc('admin_articulos');
+  vista.innerHTML = `
+    <h1>Artículos (${cacheArticulos.length})</h1>
+    <div class="buscar">
+      <input type="search" id="ba" placeholder="Buscar título, dueño o pueblo" value="${esc(buscarArticulos)}">
+      <select id="fa"><option value="">Todos</option><option value="puzzle">Puzzles</option><option value="libro">Libros</option>
+        <option value="oculto">Ocultos por moderación</option><option value="den">Con denuncias</option>
+        ${Object.entries(NOMBRE_ESTADO).map(([k, v]) => `<option value="e:${k}">${v}</option>`).join('')}</select>
+    </div>
+    <div id="lista-articulos"></div>`;
+  $('#fa').value = filtroArticulos;
+  $('#ba').oninput = e => { buscarArticulos = e.target.value; pintarArticulos(); };
+  $('#fa').onchange = e => { filtroArticulos = e.target.value; pintarArticulos(); };
+  pintarArticulos();
+}
+function pintarArticulos() {
+  const t = normal(buscarArticulos), fa = filtroArticulos;
+  const ver = cacheArticulos.filter(a => (!t || normal(`${a.titulo} ${a.dueno_nombre} ${a.pueblo}`).includes(t)) &&
+    (!fa || a.categoria === fa || (fa === 'oculto' && a.oculto) || (fa === 'den' && a.denuncias > 0) || fa === 'e:' + a.estado));
+  $('#lista-articulos').innerHTML = ver.length ? ver.map(a => `<div class="tarjeta ficha">
+    ${a.foto ? `<img class="mini" src="${esc(a.foto)}" alt="" loading="lazy">` : ''}
+    <div class="cab"><b>${esc(a.titulo)}</b> <span class="estado ${esc(a.estado)}">${esc(NOMBRE_ESTADO[a.estado] || a.estado)}</span>${a.oculto ? ' <span class="etiqueta-roja">Oculto</span>' : ''}</div>
+    <div class="meta">${a.categoria === 'puzzle' ? 'Puzzle' : 'Libro'} · de <b>${esc(a.dueno_nombre)}</b> (${esc(a.pueblo || 'sin pueblo')}) · ${fecha(a.creado)}</div>
+    <div class="meta">${(a.operaciones || []).map(o => NOMBRE_OP[o]).join(', ')} · prestado ${a.veces_prestado} ${a.veces_prestado === 1 ? 'vez' : 'veces'}${a.veces_cambiado ? ` · ${a.veces_cambiado} cambios de dueño` : ''}${a.denuncias ? ` · <b>${a.denuncias} denuncias</b>` : ''}</div>
+    ${a.oculto && a.motivo_oculto ? `<div class="motivo">${esc(a.motivo_oculto)}</div>` : ''}
+    <div class="botones">
+      <a class="boton discreto peque" href="${APP}#/articulo/${a.id}" target="_blank" rel="noopener">Ver en la app</a>
+      ${a.oculto ? `<button class="boton secundario peque" data-mostrar="${a.id}">Volver a mostrar</button>` : `<button class="boton peligro peque" data-ocultar="${a.id}">Ocultar</button>`}
+    </div></div>`).join('') : '<p class="vacio">Nada coincide.</p>';
+  const porId = id => cacheArticulos.find(a => a.id === id);
+  $$('[data-ocultar]').forEach(b => b.onclick = () => {
+    const a = porId(b.dataset.ocultar);
+    hoja(`<h2 style="margin-top:0">Ocultar «${esc(a.titulo)}»</h2>
+      <p class="ayuda">Desaparece del catálogo y se anulan sus peticiones pendientes. El dueño lo sigue viendo, con tu motivo, y recibe un aviso.</p>
+      <label>Motivo</label><textarea name="motivo" maxlength="500" required minlength="3"></textarea>`,
+    async f => { await rpc('admin_ocultar', { p_articulo: a.id, p_ocultar: true, p_motivo: f.motivo.value.trim() }); aviso('Artículo ocultado'); pantallaArticulos().catch(fallo); });
+  });
+  $$('[data-mostrar]').forEach(b => b.onclick = () => {
+    const a = porId(b.dataset.mostrar);
+    hoja(`<h2 style="margin-top:0">Volver a mostrar «${esc(a.titulo)}»</h2>
+      <label>Motivo (queda en el registro)</label><input type="text" name="motivo" maxlength="300" required>`,
+    async f => { await rpc('admin_ocultar', { p_articulo: a.id, p_ocultar: false, p_motivo: f.motivo.value.trim() }); aviso('Artículo visible otra vez'); pantallaArticulos().catch(fallo); });
+  });
+}
+
+/* ---------- préstamos ---------- */
+let filtroPrestamos = 'activos';
+async function pantallaPrestamos() {
+  const ops = await rpc('admin_operaciones');
+  const hoy = new Date().toISOString().slice(0, 10);
+  const grupos = {
+    activos: o => ['pedida', 'reservada', 'en_curso'].includes(o.estado),
+    retrasados: o => o.estado === 'en_curso' && o.vence && o.vence < hoy,
+    cerrada: o => o.estado === 'cerrada',
+    problemas: o => o.estado === 'no_devuelto',
+    todos: () => true,
+  };
+  const ver = ops.filter(grupos[filtroPrestamos]);
+  vista.innerHTML = `
+    <h1>Préstamos e intercambios</h1>
+    <div class="buscar"><select id="fp">
+      <option value="activos">En marcha (pedidos, reservados, en curso)</option>
+      <option value="retrasados">Con la devolución vencida</option>
+      <option value="cerrada">Completados</option>
+      <option value="problemas">No devueltos</option>
+      <option value="todos">Todos (300 últimos)</option></select></div>
+    ${ver.length ? ver.map(o => `<div class="tarjeta ficha">
+      <div class="cab"><b>${esc(o.titulo)}</b> <span class="chip">${NOMBRE_OP[o.tipo]}</span> <small>${ESTADO_OP[o.estado] || o.estado}</small>
+        ${o.estado === 'en_curso' && o.vence && o.vence < hoy ? '<span class="etiqueta-roja">Vencido</span>' : ''}</div>
+      <div class="meta"><b>${esc(o.dueno)}</b> → <b>${esc(o.receptor)}</b>${o.importe ? ` · ${o.importe} crédito${o.importe === 1 ? '' : 's'}` : ''}</div>
+      <div class="meta">Pedido ${fecha(o.pedida_en)}${o.entregada_en ? ` · entregado ${fecha(o.entregada_en)}` : ''}${o.vence ? ` · vence ${fecha(o.vence)}` : ''}${o.devuelta_en ? ` · devuelto ${fecha(o.devuelta_en)}` : ''}</div>
+    </div>`).join('') : '<p class="vacio">Nada en este grupo.</p>'}`;
+  $('#fp').value = filtroPrestamos;
+  $('#fp').onchange = e => { filtroPrestamos = e.target.value; pantallaPrestamos().catch(fallo); };
+}
+
+/* ---------- invitaciones ---------- */
+async function pantallaInvitaciones() {
+  const [invs, r] = await Promise.all([rpc('admin_invitaciones'), rpc('admin_resumen')]);
+  const libres = invs.filter(i => !i.usado_por);
+  vista.innerHTML = `
+    <h1>Invitaciones</h1>
+    <label class="casilla"><input type="checkbox" id="obligatoria" ${r.invitacion_obligatoria ? 'checked' : ''}>
+      <span><b>Hace falta código para crear cuenta</b><br><small>Quítalo cuando abráis Trukeka a todo el pueblo.</small></span></label>
+    <div class="buscar" style="margin-top:1rem">
+      <input type="number" id="n-inv" min="1" max="20" value="5"><button class="boton secundario" id="b-crear">Crear códigos</button>
+    </div>
+    <h2>Sin usar (${libres.length})</h2>
+    ${libres.length ? `<ul class="lista">${libres.map(i => `<li class="fila"><span class="crece"><span class="codigo">${esc(i.codigo)}</span><br><small class="tenue">de ${esc(i.creado_por || '—')} · ${fecha(i.creado)}</small></span>
+      <button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button></li>`).join('')}</ul>` : '<p class="tenue">No hay códigos libres.</p>'}
+    <h2>Usadas (${invs.length - libres.length})</h2>
+    <ul class="lista">${invs.filter(i => i.usado_por).map(i => `<li><b>${esc(i.usado_por)}</b> entró con <span class="codigo">${esc(i.codigo)}</span>
+      <br><small class="tenue">código de ${esc(i.creado_por || '—')} · ${fecha(i.usado_en)}</small></li>`).join('')}</ul>`;
+  $('#obligatoria').onchange = async e => {
+    try { await rpc('admin_invitacion_obligatoria', { p_si: e.target.checked }); aviso(e.target.checked ? 'Ahora hace falta código' : 'Registro libre activado'); }
+    catch (err) { fallo(err); e.target.checked = !e.target.checked; }
+  };
+  $('#b-crear').onclick = async () => {
+    try { await rpc('admin_crear_invitaciones', { p_n: Number($('#n-inv').value) || 1 }); pantallaInvitaciones().catch(fallo); } catch (e) { fallo(e); }
+  };
+  $$('[data-comp]').forEach(b => b.onclick = async () => {
+    const texto = `Te invito a Trukeka, para prestarnos puzzles y libros entre vecinos. Entra en ${APP} y usa el código ${b.dataset.comp}`;
+    try {
+      if (navigator.share) await navigator.share({ title: 'Trukeka', text: texto });
+      else { await navigator.clipboard.writeText(texto); aviso('Invitación copiada'); }
+    } catch (e) { /* cancelado */ }
+  });
+}
+
+/* ---------- créditos ---------- */
+async function pantallaCreditos() {
+  const [movs, usuarios] = await Promise.all([rpc('admin_movimientos'), rpc('admin_usuarios')]);
+  const total = usuarios.reduce((s, u) => s + u.creditos, 0), ret = usuarios.reduce((s, u) => s + u.retenidos, 0);
+  const orden = [...usuarios].sort((a, b) => (b.creditos - b.retenidos) - (a.creditos - a.retenidos));
+  vista.innerHTML = `
+    <h1>Créditos</h1>
+    <div class="cifras">${cifra(total - ret, 'libres en total')}${cifra(ret, 'retenidos como fianza')}${cifra(usuarios.length ? ((total - ret) / usuarios.length).toFixed(1).replace('.', ',') : 0, 'libres por usuario (media)')}</div>
+    <h2>Saldos</h2>
+    <ul class="lista">${orden.map(u => `<li class="fila"><span class="crece"><b>${esc(u.nombre)}</b><br><small class="tenue">${u.creditos - u.retenidos} libres${u.retenidos ? ` · ${u.retenidos} retenidos` : ''}</small></span>
+      <button class="boton discreto peque" data-cred="${u.id}">Ajustar</button></li>`).join('')}</ul>
+    <h2>Últimos movimientos</h2>
+    ${movs.length ? `<ul class="lista">${movs.map(m => `<li class="fila"><span class="crece">${esc(m.nombre)} · ${TXT_MOV[m.tipo] || esc(m.tipo)}${m.titulo ? ` <small>· ${esc(m.titulo)}</small>` : ''}<br><small class="tenue">${fechaHora(m.creado)}</small></span>
+      <b>${m.cantidad > 0 ? '+' + m.cantidad : m.cantidad < 0 ? m.cantidad : (m.tipo === 'fianza' ? '🔒' : m.tipo === 'liberacion' ? '🔓' : '')}</b></li>`).join('')}</ul>` : '<p class="tenue">Sin movimientos.</p>'}`;
+  $$('[data-cred]').forEach(b => b.onclick = () => dialogoCreditos(usuarios.find(u => u.id === b.dataset.cred), pantallaCreditos));
+}
+
+/* ---------- registro ---------- */
+async function pantallaRegistro() {
+  const reg = await rpc('admin_registro');
+  vista.innerHTML = `
+    <h1>Registro de decisiones</h1>
+    <p class="ayuda">Todo lo que se hace desde este panel, con fecha. Sirve para demostrar cómo se atendió cada denuncia si alguien reclama. Últimas 500 entradas.</p>
+    ${reg.length ? `<ul class="lista">${reg.map(r => `<li><b>${esc(ACCION[r.accion] || r.accion)}</b>${r.objetivo ? ` · ${esc(r.objetivo)}` : ''}${r.denuncia ? ` <small>(denuncia ${r.denuncia})</small>` : ''}
+      ${r.detalle ? `<br>${esc(r.detalle)}` : ''}<br><small class="tenue">${fechaHora(r.creado)} · ${esc(r.admin || '—')}</small></li>`).join('')}</ul>` : '<p class="vacio">Aún no hay nada registrado.</p>'}`;
+}
+
+iniciar();

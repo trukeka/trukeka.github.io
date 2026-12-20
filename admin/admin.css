@@ -1,0 +1,39 @@
+/*
+  Trukeka · admin/admin.css · v0.01 · 2026-12-20
+  Explicación: estilos propios del panel de administración. Parte de ../estilos.css
+  (mismos colores y botones) y añade pestañas, cifras, tablas en tarjetas y filtros.
+*/
+body.admin { padding-bottom: 2rem; }
+body.admin #vista { max-width: 960px; }
+.marca small { font-weight: 400; color: var(--piedra); font-size: .8rem; }
+#pestanas {
+  position: sticky; top: 52px; z-index: 9; display: flex; gap: .3rem; overflow-x: auto;
+  padding: .5rem 1rem; background: var(--hueso); border-bottom: 1px solid var(--linea);
+  scrollbar-width: none;
+}
+#pestanas a {
+  position: relative; white-space: nowrap; padding: .35rem .75rem; border-radius: 999px;
+  color: var(--carbon); border: 1px solid var(--linea); background: var(--papel); font-size: .9rem;
+}
+#pestanas a.activa { background: var(--carbon); color: #fff; border-color: var(--carbon); }
+#pestanas .globo { position: static; display: inline-block; margin-left: .2rem; background: var(--rojo); }
+.cifras { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: .6rem; }
+.cifras .tarjeta { margin: 0; }
+.cifras .cifra { font-size: 1.6rem; }
+.cifras small { display: block; }
+.cifras .alerta .cifra { color: var(--rojo); }
+.buscar { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: .8rem; }
+.buscar input, .buscar select { flex: 1 1 160px; width: auto; }
+.ficha { margin: 0 0 .6rem; }
+.ficha .cab { display: flex; gap: .6rem; align-items: baseline; flex-wrap: wrap; }
+.ficha .cab b { font-size: 1.02rem; }
+.ficha .meta { color: var(--piedra); font-size: .85rem; margin: .2rem 0; }
+.ficha .botones { margin-top: .5rem; }
+.ficha img.mini { width: 56px; height: 56px; object-fit: cover; border-radius: 8px; float: right; margin-left: .6rem; }
+.etiqueta-roja { color: #fff; background: var(--rojo); border-radius: 6px; padding: 0 .4rem; font-size: .8rem; }
+.etiqueta-ocre { color: #fff; background: var(--ocre); border-radius: 6px; padding: 0 .4rem; font-size: .8rem; }
+.motivo { background: var(--hueso); border-left: 3px solid var(--linea); padding: .4rem .6rem; margin: .4rem 0; white-space: pre-wrap; }
+.chat-admin { max-height: 50vh; overflow: auto; border: 1px solid var(--linea); border-radius: var(--radio); padding: .5rem; margin: .5rem 0; background: var(--hueso); }
+.chat-admin p { margin: .2rem 0 .5rem; }
+.barras li { display: flex; gap: .5rem; align-items: center; }
+.barras .barra { height: 8px; background: var(--salvia); border-radius: 4px; }

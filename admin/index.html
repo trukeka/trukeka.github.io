@@ -1,0 +1,42 @@
+<!--
+  Trukeka · admin/index.html · v0.01 · 2026-12-20
+  Explicación: panel de administración de Trukeka. Entrada propia (su sesión no se
+  mezcla con la de la app) y solo funciona con cuentas marcadas como administradoras
+  en Supabase (tabla admins). Las comprobaciones de verdad están en el servidor.
+-->
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Trukeka · Administración</title>
+  <meta name="theme-color" content="#2E2E2E">
+  <link rel="icon" href="../iconos/icono-192.png">
+  <link rel="stylesheet" href="../estilos.css">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body class="admin">
+  <header id="cabecera" hidden>
+    <span class="marca">Trukeka <small>admin</small></span>
+    <a href="../" class="pildora">Ir a la app</a>
+    <button class="boton discreto peque" id="b-salir">Salir</button>
+  </header>
+  <nav id="pestanas" hidden>
+    <a href="#resumen">Resumen</a>
+    <a href="#denuncias">Denuncias <span class="globo" id="n-denuncias" hidden></span></a>
+    <a href="#usuarios">Usuarios</a>
+    <a href="#articulos">Artículos</a>
+    <a href="#prestamos">Préstamos</a>
+    <a href="#invitaciones">Invitaciones</a>
+    <a href="#creditos">Créditos</a>
+    <a href="#registro">Registro</a>
+  </nav>
+  <main id="vista" aria-live="polite"></main>
+  <div id="aviso-flotante" role="status" hidden></div>
+
+  <script src="../config.js"></script>
+  <script src="../vendor/supabase.js"></script>
+  <script src="admin.js"></script>
+</body>
+</html>
