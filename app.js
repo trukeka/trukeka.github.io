@@ -1,12 +1,14 @@
 /*
-  Trukeka · app.js · v0.11 · 2026-12-20
+  Trukeka · app.js · v0.11 · 2026-12-21
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
   contraseña de 8, información legal y borrar cuenta en Perfil, y botón Denunciar.
   v0.11: las denuncias se guardan en Supabase (con motivo) y llegan al panel de
-  administración (admin/). Cuentas suspendidas no pueden entrar; artículos ocultos
-  por moderación avisan a su dueño. Enlace al panel en Perfil para administradores.
+  administración (admin/). Cuentas suspendidas: entran y leen, pero solo pueden reclamar
+  (franja arriba y reclamación en Perfil). Artículos ocultos por moderación avisan a su
+  dueño, que puede reclamar. Invitaciones de 24 h. Email visible en Mi cuenta. La app
+  marca la última actividad (borrado por inactividad a los 2 años).
 */
 'use strict';
 
@@ -137,12 +139,10 @@ async function iniciar() {
   } catch (e) {
     fallo(e); return pantallaEntrar();
   }
-  if (E.yo.suspendido_hasta && new Date(E.yo.suspendido_hasta) > new Date()) {
-    await sb.auth.signOut().catch(() => {});
-    return; // onAuthStateChange vuelve a la pantalla de entrar
-  }
+  rpc('estoy_aqui').catch(() => {});
   $('#cabecera').hidden = false; $('#barra').hidden = false;
   pintarCreditos();
+  pintarFranja();
   arrancarTiempoReal();
   refrescarGlobos();
   enrutar();
@@ -150,7 +150,31 @@ async function iniciar() {
 
 async function recargarYo() {
   E.yo = await q(sb.from('perfiles').select('*').eq('id', E.yo.id).single());
-  pintarCreditos();
+  pintarCreditos(); pintarFranja();
+}
+// Cuenta suspendida: puede leer, pero no hacer nada salvo reclamar (lo impide el servidor).
+function suspendida() { return !!(E.yo?.suspendido_hasta && new Date(E.yo.suspendido_hasta) > new Date()); }
+function hastaSuspension() {
+  const h = new Date(E.yo.suspendido_hasta);
+  return h.getFullYear() - new Date().getFullYear() > 50 ? 'bloqueada' : `suspendida hasta el ${h.toLocaleDateString('es-ES', { day: 'numeric', month: 'long' })}`;
+}
+function pintarFranja() {
+  const f = $('#franja');
+  f.hidden = !suspendida();
+  if (!f.hidden) f.innerHTML = `Tu cuenta está ${hastaSuspension()}. Puedes leer, pero no publicar, pedir ni escribir. <a href="#/cuenta">Ver motivo o reclamar</a>`;
+}
+function dialogoReclamar(articulo, titulo) {
+  const capa = hoja(`<h2 style="margin-top:0">${articulo ? `Reclamar por «${esc(titulo)}»` : 'Reclamar la suspensión'}</h2>
+    <p class="ayuda">Explica por qué no estás de acuerdo. Lo revisaremos y te responderemos en Avisos.</p>
+    <label>Tu reclamación</label><textarea name="texto" maxlength="1000" required minlength="3"></textarea>
+    <div class="botones"><button class="boton">Enviar</button><button type="button" class="boton secundario" data-x>Cancelar</button></div>`);
+  const f = $('form', capa);
+  $('[data-x]', capa).onclick = () => capa.remove();
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    try { await rpc('reclamar', { p_texto: f.texto.value.trim(), p_articulo: articulo || null }); capa.remove(); aviso('Reclamación enviada'); enrutar(); }
+    catch (e) { fallo(e); }
+  };
 }
 function pintarCreditos() {
   const libres = E.yo.creditos - E.yo.retenidos;
@@ -493,7 +517,8 @@ async function pantallaArticulo(id) {
       ${mio ? '' : `<button class="corazon ${esFav ? 'si' : ''}" id="b-fav" style="position:static" aria-label="Favorito">${ICONO_CORAZON}</button>`}
     </div>
     <p>${badge(a.estado)} ${a.operaciones.map(o => `<span class="chip">${NOMBRE_OP[o]}</span>`).join('')} ${estrellas(a) ? `<span class="tenue">${estrellas(a)} (${a.estrellas_n})</span>` : ''}</p>
-    ${a.oculto && mio ? `<div class="tarjeta"><b>Oculto por moderación.</b> Nadie más lo ve en el catálogo.${a.motivo_oculto ? ` Motivo: ${esc(a.motivo_oculto)}` : ''}${CONTACTO ? ` Si no estás de acuerdo, escribe a ${esc(CONTACTO)}.` : ''}</div>` : ''}
+    ${a.oculto && mio ? `<div class="tarjeta"><b>Oculto por moderación.</b> Nadie más lo ve en el catálogo.${a.motivo_oculto ? ` Motivo: ${esc(a.motivo_oculto)}` : ''}
+      <div class="botones"><button class="boton secundario peque" id="b-reclamar-art">Reclamar</button></div></div>` : ''}
     ${acciones}
     ${a.descripcion ? `<p style="white-space:pre-wrap">${esc(a.descripcion)}</p>` : ''}
     ${datos}
@@ -531,6 +556,8 @@ async function pantallaArticulo(id) {
   };
   const bd = $('#b-denunciar');
   if (bd) bd.onclick = ev => { ev.preventDefault(); denunciar('articulo', a.id, a.titulo); };
+  const brA = $('#b-reclamar-art');
+  if (brA) brA.onclick = () => dialogoReclamar(a.id, a.titulo);
 }
 
 async function pedir(a, tipo) {
@@ -1068,17 +1095,24 @@ async function pantallaCreditos() {
 /* ---------- mi cuenta ---------- */
 async function pantallaCuenta() {
   await recargarYo();
-  const [favs, invs, ajustes, esAdmin] = await Promise.all([
+  const [favs, invs, ajustes, esAdmin, recl] = await Promise.all([
     q(sb.from('favoritos').select('articulo, a:articulos(id,titulo,estado)').eq('usuario', E.yo.id)),
     q(sb.from('invitaciones').select('*, u:perfiles!invitaciones_usado_por_fkey(nombre)').eq('creado_por', E.yo.id).order('creado', { ascending: false })),
     q(sb.from('ajustes').select('*').single()),
     rpc('soy_admin').catch(() => false),
+    suspendida() ? rpc('mi_reclamacion', { p_articulo: null }).catch(() => null) : null,
   ]);
   const y = E.yo, libres = y.creditos - y.retenidos;
   const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
   const instalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   vista.innerHTML = `
     <h1>${esc(y.nombre)}</h1>
+    ${suspendida() ? `<div class="tarjeta"><b>Tu cuenta está ${hastaSuspension()}.</b>
+      ${y.motivo_suspension ? `<p>Motivo: ${esc(y.motivo_suspension)}</p>` : ''}
+      <p class="ayuda">Puedes leer y terminar las entregas y devoluciones en marcha, pero no publicar, pedir, valorar ni escribir.</p>
+      ${recl && recl.estado === 'pendiente' ? `<p>Tu reclamación del ${new Date(recl.creado).toLocaleDateString('es-ES')} está pendiente de revisar.</p>`
+        : `${recl ? `<p class="ayuda">Tu última reclamación se revisó: ${esc(recl.explicacion || '')}</p>` : ''}<div class="botones"><button class="boton secundario" id="b-reclamar">Reclamar</button></div>`}
+    </div>` : ''}
     <p class="tenue">${esc(y.pueblo)} · ${y.positivos} 👍 · ${y.negativos} 👎 · <a href="#/perfil/${y.id}">Ver mi perfil público</a></p>
     <a class="tarjeta fila" href="#/creditos" style="color:inherit">
       <div class="crece"><div class="cifra">${libres}</div><small>créditos libres</small></div>
@@ -1089,8 +1123,11 @@ async function pantallaCuenta() {
       <p class="ayuda">${esIOS ? 'En Safari, pulsa Compartir y luego «Añadir a pantalla de inicio».' : 'Se abrirá como una app, sin barra del navegador.'}</p>
       ${E.instalar ? '<button class="boton" id="b-instalar">Instalar</button>' : ''}</div>`}
     <h2>Invitar a un vecino</h2>
-    ${ajustes.invitacion_obligatoria ? '<p class="ayuda">Durante la prueba solo se entra con un código. Cada código sirve una vez.</p>' : ''}
-    <ul class="lista">${invs.map(i => `<li class="fila"><span class="crece codigo">${esc(i.codigo)}</span>${i.usado_por ? `<small>usado por ${esc(i.u?.nombre)}</small>` : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`).join('')}</ul>
+    ${ajustes.invitacion_obligatoria ? '<p class="ayuda">Durante la prueba solo se entra con un código. Cada código sirve una vez y dura 24 horas.</p>' : ''}
+    <ul class="lista">${invs.filter(i => i.usado_por || !i.caduca || new Date(i.caduca) > new Date() || new Date(i.caduca) > new Date(Date.now() - 7 * 864e5)).map(i => {
+      const caducado = !i.usado_por && i.caduca && new Date(i.caduca) <= new Date();
+      return `<li class="fila"><span class="crece"><span class="codigo">${esc(i.codigo)}</span>${!i.usado_por && i.caduca && !caducado ? `<br><small class="tenue">vale hasta ${fechaHora(i.caduca)}</small>` : ''}</span>${i.usado_por ? `<small>usado por ${esc(i.u?.nombre)}</small>` : caducado ? '<small class="tenue">caducado</small>' : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`;
+    }).join('')}</ul>
     <div class="botones"><button class="boton secundario" id="b-inv">Crear código</button></div>
     <h2>Favoritos</h2>
     ${favs.length ? `<ul class="lista">${favs.filter(f => f.a).map(f => `<li><a href="#/articulo/${f.a.id}">${esc(f.a.titulo)}</a> ${badge(f.a.estado)}</li>`).join('')}</ul>` : '<p class="tenue">Marca con el corazón lo que te interese y te avisaremos cuando esté libre.</p>'}
@@ -1116,10 +1153,12 @@ async function pantallaCuenta() {
     ${esAdmin ? '<h2>Administración</h2><ul class="lista"><li><a href="admin/">Panel de administración</a></li></ul>' : ''}
     <div class="botones"><button class="boton peligro ancho" id="b-borrar">Borrar mi cuenta</button></div>
     <p class="ayuda" style="text-align:center">Trukeka ${VERSION} · la app solo pone en contacto a los vecinos; atendemos denuncias.</p>`;
+  const brc = $('#b-reclamar');
+  if (brc) brc.onclick = () => dialogoReclamar(null);
   $('#b-inv').onclick = async () => { try { await rpc('crear_invitacion'); pantallaCuenta(); } catch (e) { fallo(e); } };
   $$('[data-comp]').forEach(b => b.onclick = async () => {
     const codigo = b.dataset.comp, url = location.origin + location.pathname;
-    const texto = `Te invito a Trukeka, para prestarnos puzzles y libros entre vecinos. Entra en ${url} y usa el código ${codigo}`;
+    const texto = `Te invito a Trukeka, para prestarnos puzzles y libros entre vecinos. Entra en ${url} y usa el código ${codigo} (vale 24 horas)`;
     try {
       if (navigator.share) await navigator.share({ title: 'Trukeka', text: texto });
       else { await navigator.clipboard.writeText(texto); aviso('Invitación copiada'); }

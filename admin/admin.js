@@ -1,9 +1,11 @@
 /*
-  Trukeka · admin/admin.js · v0.01 · 2026-12-20
-  Explicación: panel de administración. Entrada con email y contraseña (sesión propia,
-  separada de la app) y pestañas: resumen, denuncias, usuarios, artículos, préstamos,
+  Trukeka · admin/admin.js · v0.02 · 2026-12-21
+  Explicación: panel de administración. Entrada con email, contraseña y verificación en
+  dos pasos (código de una app de autenticación; sesión propia, separada de la app) y pestañas: resumen, denuncias, usuarios, artículos, préstamos,
   invitaciones, créditos y registro. Todo pasa por funciones admin_* de Supabase, que
-  comprueban en el servidor que la cuenta es administradora y anotan cada decisión.
+  comprueban en el servidor que la cuenta es administradora, que ha pasado la verificación
+  en dos pasos (aal2) y anotan cada decisión. Al abrirse, borra las fotos de cuentas
+  eliminadas por inactividad.
 */
 'use strict';
 
@@ -54,12 +56,13 @@ const normal = t => (t || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u
 const NOMBRE_OP = { prestamo: 'Préstamo', cesion: 'Para ti', intercambio: 'Intercambio' };
 const ESTADO_OP = { pedida: 'Pedida', reservada: 'Reservada', en_curso: 'En curso', cerrada: 'Completada', no_devuelto: 'No devuelto', cancelada: 'Cancelada', rechazada: 'Rechazada', caducada: 'Caducada' };
 const NOMBRE_ESTADO = { disponible: 'Disponible', reservado: 'Reservado', prestado: 'Prestado', pausado: 'Pausado', retirado: 'Retirado' };
-const TIPO_DEN = { articulo: 'Artículo', usuario: 'Usuario', chat: 'Conversación' };
-const DECISION = { ocultar: 'Artículo ocultado', suspender: 'Cuenta suspendida', bloquear: 'Cuenta bloqueada', archivar: 'Archivada sin medidas' };
+const TIPO_DEN = { articulo: 'Artículo', usuario: 'Usuario', chat: 'Conversación', reclamacion: 'Reclamación' };
+const DECISION = { ocultar: 'Artículo ocultado', suspender: 'Cuenta suspendida', bloquear: 'Cuenta bloqueada', archivar: 'Archivada sin medidas',
+  levantar: 'Reclamación aceptada', mantener: 'Decisión mantenida' };
 const TXT_MOV = { bienvenida: 'Bienvenida', fianza: 'Fianza retenida', liberacion: 'Fianza liberada', cobro: 'Cobro', pago: 'Pago', ajuste: 'Ajuste manual' };
 const ACCION = { ocultar: 'Ocultar artículo', mostrar: 'Mostrar artículo', suspender: 'Suspender', bloquear: 'Bloquear', levantar_suspension: 'Levantar suspensión',
   resolver_denuncia: 'Resolver denuncia', ver_chat: 'Leer conversación denunciada', ajustar_creditos: 'Ajustar créditos',
-  crear_invitaciones: 'Crear invitaciones', ajuste: 'Cambiar ajuste' };
+  crear_invitaciones: 'Crear invitaciones', ajuste: 'Cambiar ajuste', borrado_inactividad: 'Cuenta borrada por inactividad' };
 
 // Hoja inferior con un formulario (misma idea que en la app)
 function hoja(html, alEnviar) {
@@ -88,9 +91,105 @@ async function iniciar() {
     await sb.auth.signOut();
     return pantallaEntrar('Esta cuenta no tiene acceso al panel de administración.');
   }
+  // Verificación en dos pasos: obligatoria para el panel (el servidor también lo exige)
+  const { data: nivel, error: eNivel } = await sb.auth.mfa.getAuthenticatorAssuranceLevel();
+  if (eNivel) { fallo(eNivel); return pantallaEntrar(); }
+  if (nivel.currentLevel !== 'aal2') {
+    const { data: fs, error: eF } = await sb.auth.mfa.listFactors();
+    if (eF) { fallo(eF); return pantallaEntrar(); }
+    const totp = (fs.totp || []).find(f => f.status === 'verified');
+    return totp ? pantallaCodigo(totp.id) : pantallaAlta2Pasos(fs.all || []);
+  }
   $('#cabecera').hidden = false; $('#pestanas').hidden = false;
   contarDenuncias();
+  limpiarFotos();
   enrutar();
+}
+
+// Pide el código de 6 cifras de la app de autenticación
+function pantallaCodigo(factorId) {
+  vista.innerHTML = `<div class="entrar">
+    <div class="logo">Trukeka</div>
+    <p class="tenue">Verificación en dos pasos</p>
+    <form id="f-codigo">
+      <label>Código de tu app de autenticación</label>
+      <input type="text" name="codigo" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required autofocus>
+      <p class="error" hidden></p>
+      <div class="botones"><button class="boton ancho">Verificar</button></div>
+      <p class="ayuda"><a href="#" id="otra">Entrar con otra cuenta</a></p>
+    </form></div>`;
+  const f = $('#f-codigo');
+  $('#otra').onclick = async ev => { ev.preventDefault(); await sb.auth.signOut(); pantallaEntrar(); };
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    const btn = $('button', f), err = $('.error', f);
+    btn.disabled = true; err.hidden = true;
+    const { error } = await sb.auth.mfa.challengeAndVerify({ factorId, code: f.codigo.value.trim() });
+    btn.disabled = false;
+    if (error) { err.textContent = /invalid|expired/i.test(error.message) ? 'Código incorrecto o caducado. Prueba con el siguiente.' : error.message; err.hidden = false; f.codigo.value = ''; return; }
+    iniciar();
+  };
+}
+
+// El SVG del QR llega sin codificar (un «#» lo rompería): se codifica entero
+function qrSeguro(q) {
+  const m = /^data:image\/svg\+xml;utf-8,(.*)$/s.exec(q || '');
+  return m ? 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(m[1]) : q;
+}
+
+// Primera vez: dar de alta la app de autenticación con un código QR
+async function pantallaAlta2Pasos(todos) {
+  // quita intentos anteriores sin terminar
+  for (const f of todos.filter(f => f.status !== 'verified')) await sb.auth.mfa.unenroll({ factorId: f.id }).catch(() => {});
+  const { data, error } = await sb.auth.mfa.enroll({ factorType: 'totp', friendlyName: 'Trukeka admin ' + new Date().toISOString().slice(0, 10) });
+  if (error) { fallo(error); return pantallaEntrar('No se ha podido activar la verificación en dos pasos: ' + error.message); }
+  vista.innerHTML = `<div class="entrar">
+    <div class="logo">Trukeka</div>
+    <p class="tenue">Activa la verificación en dos pasos</p>
+    <div class="tarjeta">
+      <p>El panel pide, además de la contraseña, un código que cambia cada 30 segundos. Así nadie puede entrar aunque averigüe tu contraseña.</p>
+      <ol class="ayuda" style="padding-left:1.2rem">
+        <li>Instala una app de autenticación (Google Authenticator, Microsoft Authenticator o similar).</li>
+        <li>Escanea este código con ella. Si estás en el mismo móvil, copia la clave de abajo y pégala en la app.</li>
+        <li>Escribe el código de 6 cifras que te muestre.</li>
+      </ol>
+      <p style="text-align:center"><img src="${esc(qrSeguro(data.totp.qr_code))}" alt="Código QR" width="200" height="200" style="background:#fff;padding:8px;border-radius:8px"></p>
+      <p class="ayuda">Clave: <span class="codigo" style="word-break:break-all">${esc(data.totp.secret)}</span> <button type="button" class="boton discreto peque" id="b-copiar">Copiar</button></p>
+    </div>
+    <form id="f-alta2">
+      <label>Código de 6 cifras</label>
+      <input type="text" name="codigo" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required>
+      <p class="error" hidden></p>
+      <div class="botones"><button class="boton ancho">Activar y entrar</button></div>
+    </form></div>`;
+  $('#b-copiar').onclick = async () => { try { await navigator.clipboard.writeText(data.totp.secret); aviso('Clave copiada'); } catch (e) { /* sin permiso */ } };
+  const f = $('#f-alta2');
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    const btn = $('button', f), err = $('.error', f);
+    btn.disabled = true; err.hidden = true;
+    const { error: e } = await sb.auth.mfa.challengeAndVerify({ factorId: data.id, code: f.codigo.value.trim() });
+    btn.disabled = false;
+    if (e) { err.textContent = 'Código incorrecto. Espera al siguiente y vuelve a probar.'; err.hidden = false; f.codigo.value = ''; return; }
+    aviso('Verificación en dos pasos activada');
+    iniciar();
+  };
+}
+
+// Borra del almacén las fotos de cuentas eliminadas por inactividad (Supabase no deja hacerlo desde SQL)
+async function limpiarFotos() {
+  try {
+    const carpetas = await rpc('admin_fotos_pendientes');
+    for (const c of carpetas || []) {
+      const { data: fotos, error } = await sb.storage.from('fotos').list(c, { limit: 1000 });
+      if (error) continue;
+      if (fotos && fotos.length) {
+        const { error: e2 } = await sb.storage.from('fotos').remove(fotos.map(f => `${c}/${f.name}`));
+        if (e2) continue;
+      }
+      await rpc('admin_fotos_borradas', { p_carpeta: c });
+    }
+  } catch (e) { console.warn(e); }
 }
 
 function pantallaEntrar(error = '') {
@@ -162,6 +261,7 @@ async function pantallaResumen() {
       ${cifra(r.activos_30d, 'han entrado en 30 días')}
       ${cifra(r.pueblos, 'pueblos')}
       ${cifra(r.suspendidos, 'suspendidos o bloqueados', true)}
+      ${cifra(r.avisados_inactividad, 'avisados por inactividad', true)}
     </div>
     <h2>Artículos</h2>
     <div class="cifras">
@@ -223,13 +323,14 @@ function fichaDenuncia(d) {
   let objeto = '';
   if (d.tipo === 'articulo') objeto = d.articulo ? `<a href="${APP}#/articulo/${d.articulo}" target="_blank" rel="noopener">${esc(d.articulo_titulo || d.resumen)}</a>${d.articulo_oculto ? ' <span class="etiqueta-roja">Oculto</span>' : ''}` : `${esc(d.resumen)} <small>(ya no existe)</small>`;
   else if (d.tipo === 'usuario') objeto = esc(d.denunciado_nombre || d.resumen);
+  else if (d.tipo === 'reclamacion') objeto = esc(d.resumen) + (d.articulo ? ` · <a href="${APP}#/articulo/${d.articulo}" target="_blank" rel="noopener">ver artículo</a>` : '');
   else objeto = esc(d.resumen);
   return `<div class="tarjeta ficha">
     <div class="cab"><span class="chip">${TIPO_DEN[d.tipo]}</span><b>${objeto}</b>
       ${d.estado === 'pendiente' ? '<span class="etiqueta-ocre">Pendiente</span>' : `<small>${esc(DECISION[d.decision] || d.decision)} · ${fechaHora(d.resuelta_en)}</small>`}</div>
-    <div class="meta">${fechaHora(d.creado)} · denuncia <b>${esc(d.denunciante_nombre || 'cuenta borrada')}</b>
-      · afectado <b>${esc(d.denunciado_nombre || 'cuenta borrada')}</b>${d.denunciado_suspendido && new Date(d.denunciado_suspendido) > new Date() ? ' <span class="etiqueta-roja">suspendido</span>' : ''}
-      ${d.previas > 1 ? ` · <b>${d.previas}</b> denuncias contra esta persona` : ''}</div>
+    <div class="meta">${fechaHora(d.creado)} · ${d.tipo === 'reclamacion' ? 'reclama' : 'denuncia'} <b>${esc(d.denunciante_nombre || 'cuenta borrada')}</b>
+      ${d.tipo === 'reclamacion' ? '' : `· afectado <b>${esc(d.denunciado_nombre || 'cuenta borrada')}</b>`}${d.denunciado_suspendido && new Date(d.denunciado_suspendido) > new Date() ? ' <span class="etiqueta-roja">suspendido</span>' : ''}
+      ${d.tipo !== 'reclamacion' && d.previas > 1 ? ` · <b>${d.previas}</b> denuncias contra esta persona` : ''}</div>
     <div class="motivo">${esc(d.motivo)}</div>
     ${d.explicacion ? `<p class="meta">Decisión: ${esc(d.explicacion)}</p>` : ''}
     <div class="chat-admin" id="chat-${d.id}" hidden></div>
@@ -248,17 +349,20 @@ async function verChat(id, boton) {
   } catch (e) { fallo(e); }
 }
 function resolver(d) {
-  const opciones = [
+  const opciones = d.tipo === 'reclamacion' ? [
+    ['levantar', d.articulo ? 'Aceptar: volver a mostrar el artículo' : 'Aceptar: levantar la suspensión'],
+    ['mantener', 'Rechazar: mantener la decisión'],
+  ] : [
     d.tipo === 'articulo' && d.articulo ? ['ocultar', 'Ocultar el artículo'] : null,
     d.denunciado ? ['suspender', 'Suspender la cuenta unos días'] : null,
     d.denunciado ? ['bloquear', 'Bloquear la cuenta (sin fecha)'] : null,
     ['archivar', 'Archivar sin hacer nada'],
   ].filter(Boolean);
   const f = hoja(`<h2 style="margin-top:0">Resolver denuncia</h2>
-    <p class="ayuda">${esc(TIPO_DEN[d.tipo])}: ${esc(d.resumen)}. Afectado: ${esc(d.denunciado_nombre || '—')}.</p>
+    <p class="ayuda">${esc(TIPO_DEN[d.tipo])}: ${esc(d.resumen)}.${d.tipo === 'reclamacion' ? '' : ` Afectado: ${esc(d.denunciado_nombre || '—')}.`}</p>
     <div class="segmentos" style="flex-direction:column">${opciones.map(([v, t], i) => `<label><input type="radio" name="decision" value="${v}" ${i === 0 ? 'checked' : ''}><span>${t}</span></label>`).join('')}</div>
     <div id="dias-caja"><label>Días de suspensión</label><input type="number" name="dias" min="1" max="365" value="7"></div>
-    <label>Motivo de la decisión (lo reciben los dos)</label>
+    <label>Motivo de la decisión (${d.tipo === 'reclamacion' ? 'lo recibe quien reclama' : 'lo reciben los dos'})</label>
     <textarea name="explicacion" maxlength="500" required minlength="3" placeholder="Ej.: la foto no corresponde al artículo; incumple el punto 4 de las normas."></textarea>`,
   async f => {
     await rpc('admin_resolver', { p_denuncia: d.id, p_decision: f.decision.value, p_explicacion: f.explicacion.value.trim(), p_dias: Number(f.dias.value) || 7 });
@@ -271,9 +375,16 @@ function resolver(d) {
 /* ---------- usuarios ---------- */
 let cacheUsuarios = [], buscarUsuarios = '', filtroUsuarios = '';
 async function pantallaUsuarios() {
+  const inactivos = await rpc('admin_inactivos');
   cacheUsuarios = await rpc('admin_usuarios');
+  const correos = inactivos.map(u => u.email).filter(Boolean).join(',');
+  const cuerpo = `Hola:\n\nLlevas 2 años sin usar Trukeka. Si no entras en los próximos 30 días, borraremos tu cuenta y todos tus datos, como dice la política de privacidad.\n\nSi quieres conservarla, basta con abrir la app: ${APP}\n\nUn saludo.`;
   vista.innerHTML = `
     <h1>Usuarios (${cacheUsuarios.length})</h1>
+    ${inactivos.length ? `<div class="tarjeta"><b>Se borrarán por inactividad (${inactivos.length})</b>
+      <p class="ayuda">Llevan 2 años sin entrar. Ya tienen un aviso en la app; escríbeles también por email. Si entran, se cancela el borrado.</p>
+      <ul class="lista">${inactivos.map(u => `<li>${esc(u.nombre)} <small class="tenue">${esc(u.email || '')} · se borra el ${fecha(u.se_borra)}${u.bloqueado_por_prestamo ? ' · <b>tiene un préstamo en marcha: no se borrará hasta que termine</b>' : ''}</small></li>`).join('')}</ul>
+      ${correos ? `<div class="botones"><a class="boton secundario peque" href="mailto:${esc(CONTACTO)}?bcc=${encodeURIComponent(correos)}&subject=${encodeURIComponent('Tu cuenta de Trukeka')}&body=${encodeURIComponent(cuerpo)}">Escribirles (en copia oculta)</a></div>` : ''}</div>` : ''}
     <div class="buscar">
       <input type="search" id="bu" placeholder="Buscar nombre, email o pueblo" value="${esc(buscarUsuarios)}">
       <select id="fu"><option value="">Todos</option><option value="susp">Suspendidos o bloqueados</option><option value="den">Con denuncias</option><option value="neg">Con valoraciones 👎</option></select>
@@ -313,11 +424,11 @@ function pintarUsuarios() {
 }
 function dialogoSuspender(u) {
   const f = hoja(`<h2 style="margin-top:0">Suspender a ${esc(u.nombre)}</h2>
-    <p class="ayuda">No podrá entrar, se cierran sus sesiones, sus artículos salen del catálogo y sus peticiones pendientes se anulan. Si viene de una denuncia, mejor resuélvela desde Denuncias.</p>
+    <p class="ayuda">Podrá entrar y leer, pero no publicar, pedir, valorar ni escribir; solo reclamar. Sus artículos salen del catálogo y sus peticiones pendientes se anulan. Si viene de una denuncia, mejor resuélvela desde Denuncias.</p>
     <div class="segmentos"><label><input type="radio" name="modo" value="dias" checked><span>Unos días</span></label><label><input type="radio" name="modo" value="siempre"><span>Bloquear sin fecha</span></label></div>
     <div id="dias-caja"><label>Días</label><input type="number" name="dias" min="1" max="365" value="7"></div>
     <label>Motivo</label><textarea name="motivo" maxlength="500" required minlength="3"></textarea>
-    <p class="ayuda">Al intentar entrar verá que su cuenta está suspendida${CONTACTO ? ` y que puede escribir a ${esc(CONTACTO)} para conocer el motivo o recurrir` : ''}.</p>`,
+    <p class="ayuda">Verá el motivo en la app y podrá reclamar desde su Perfil.</p>`,
   async f => {
     await rpc('admin_suspender', { p_usuario: u.id, p_dias: f.modo.value === 'siempre' ? null : (Number(f.dias.value) || 7), p_motivo: f.motivo.value.trim() });
     aviso('Cuenta suspendida'); pantallaUsuarios().catch(fallo);
@@ -417,7 +528,7 @@ async function pantallaPrestamos() {
 /* ---------- invitaciones ---------- */
 async function pantallaInvitaciones() {
   const [invs, r] = await Promise.all([rpc('admin_invitaciones'), rpc('admin_resumen')]);
-  const libres = invs.filter(i => !i.usado_por);
+  const libres = invs.filter(i => !i.usado_por);  // incluye caducados (se borran a los 30 días)
   vista.innerHTML = `
     <h1>Invitaciones</h1>
     <label class="casilla"><input type="checkbox" id="obligatoria" ${r.invitacion_obligatoria ? 'checked' : ''}>
@@ -425,9 +536,10 @@ async function pantallaInvitaciones() {
     <div class="buscar" style="margin-top:1rem">
       <input type="number" id="n-inv" min="1" max="20" value="5"><button class="boton secundario" id="b-crear">Crear códigos</button>
     </div>
-    <h2>Sin usar (${libres.length})</h2>
-    ${libres.length ? `<ul class="lista">${libres.map(i => `<li class="fila"><span class="crece"><span class="codigo">${esc(i.codigo)}</span><br><small class="tenue">de ${esc(i.creado_por || '—')} · ${fecha(i.creado)}</small></span>
-      <button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button></li>`).join('')}</ul>` : '<p class="tenue">No hay códigos libres.</p>'}
+    <h2>Sin usar</h2>
+    <p class="ayuda">Los códigos que crean los usuarios duran 24 horas. Los que crea la administración no caducan.</p>
+    ${libres.length ? `<ul class="lista">${libres.map(i => { const cad = i.caduca && new Date(i.caduca) <= new Date(); return `<li class="fila"><span class="crece"><span class="codigo">${esc(i.codigo)}</span><br><small class="tenue">de ${esc(i.creado_por || '—')} · ${fecha(i.creado)}${i.caduca ? (cad ? ' · caducado' : ` · vale hasta ${fechaHora(i.caduca)}`) : ' · no caduca'}</small></span>
+      ${cad ? '' : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`; }).join('')}</ul>` : '<p class="tenue">No hay códigos libres.</p>'}
     <h2>Usadas (${invs.length - libres.length})</h2>
     <ul class="lista">${invs.filter(i => i.usado_por).map(i => `<li><b>${esc(i.usado_por)}</b> entró con <span class="codigo">${esc(i.codigo)}</span>
       <br><small class="tenue">código de ${esc(i.creado_por || '—')} · ${fecha(i.usado_en)}</small></li>`).join('')}</ul>`;
