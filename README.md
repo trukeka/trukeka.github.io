@@ -1,4 +1,4 @@
-<!-- Trukeka · README.md · v0.02 · 2026-12-19
+<!-- Trukeka · README.md · v0.03 · 2026-12-20
      Explicación: qué es Trukeka y cómo está montada. -->
 # Trukeka
 
@@ -8,6 +8,7 @@ App instalable (PWA) para prestarse, cederse o intercambiar puzzles y libros ent
 - **Datos:** Supabase (plan gratuito). El esquema completo está en `supabase/esquema.sql`.
 - **Configuración:** `config.js` lleva la dirección y la clave pública de Supabase.
 - **Páginas legales:** `legal/` (normas, privacidad, contacto, borrar cuenta). El email de contacto se pone una sola vez en `config.js` (`CONTACTO`).
+- **Administración:** `admin/` (trukeka.github.io/admin/). Entrada propia; solo cuentas de la tabla `admins` de Supabase. Denuncias, usuarios, artículos, préstamos, invitaciones, créditos, estadísticas y registro de decisiones (`supabase/migracion-v0.06.sql`).
 - **Copias:** `.github/workflows/copia-semanal.yml` vuelca la base cada lunes a un repositorio privado (necesita secretos; ver el archivo).
 - **Mantenimiento:** `.github/workflows/mantener-supabase.yml` evita que Supabase pause el proyecto por inactividad.
 
