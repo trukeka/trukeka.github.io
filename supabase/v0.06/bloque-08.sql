@@ -1,27 +1,4 @@
--- Trukeka · supabase/v0.06/parte-4.sql · v0.01 · 2026-12-21
--- Explicación: parte 4 de 4 de la migración v0.06 (la misma que migracion-v0.06.sql,
--- troceada para pegarla por partes): borrado por inactividad, permisos, limpieza diaria y tu cuenta de administrador.
--- Pegar en el SQL Editor de Supabase en orden (1, 2, 3, 4) y pulsar Run en cada una.
--- Si alguna da error, se puede volver a ejecutar: no duplica nada.
-
--- 8. Borrado por inactividad (2 años) -------------------------------------------------------
--- Ojo: Supabase no actualiza el último acceso mientras la sesión sigue abierta, así que la app
--- avisa de que se usa (estoy_aqui) cada vez que se abre.
-
-create or replace function public.estoy_aqui() returns void
-language sql security definer set search_path = public as $$
-  update perfiles set ultima_actividad = now(), aviso_inactividad = null
-  where id = auth.uid() and (ultima_actividad < now() - interval '1 hour' or aviso_inactividad is not null);
-$$;
-
--- Carpetas de fotos de cuentas borradas por inactividad. Supabase no deja borrar fotos
--- desde SQL; el panel de administración las borra solo al abrirse.
-create table if not exists public.fotos_pendientes (
-  carpeta text primary key,
-  creado timestamptz not null default now()
-);
-alter table public.fotos_pendientes enable row level security;
-revoke all on public.fotos_pendientes from anon, authenticated;
+-- Trukeka v0.06 · bloque 8 de 9
 
 create or replace function public._limpiar_inactivos() returns void
 language plpgsql security definer set search_path = public as $$
@@ -107,13 +84,6 @@ grant execute on function public.crear_invitacion to authenticated;
 grant execute on function public.comprobar_alta to anon, authenticated;
 revoke execute on function public._nuevo_usuario() from public, anon, authenticated;
 
--- Limpieza diaria: denuncias resueltas y registro de más de 2 años (lo dice la privacidad)
-select cron.unschedule('trukeka-limpiar-moderacion') where exists(select 1 from cron.job where jobname = 'trukeka-limpiar-moderacion');
-select cron.schedule('trukeka-limpiar-moderacion', '17 4 * * *', $$
-  delete from public.registro_admin where creado < now() - interval '2 years';
-  delete from public.denuncias where estado = 'resuelta' and resuelta_en < now() - interval '2 years';
-  select public._limpiar_inactivos();
-$$);
-
--- Administrador: la cuenta de Jose (para añadir otra, repetir con su nombre de usuario)
-insert into public.admins(usuario) select id from public.perfiles where nombre = 'Joxel' on conflict do nothing;
+revoke execute on function public._limpiar_inactivos from public, anon, authenticated;
+revoke execute on function public.admin_fotos_borradas, public.admin_fotos_pendientes, public.admin_inactivos from public, anon;
+grant execute on function public.admin_fotos_borradas, public.admin_fotos_pendientes, public.admin_inactivos to authenticated;

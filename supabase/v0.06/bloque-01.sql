@@ -1,8 +1,4 @@
--- Trukeka · supabase/v0.06/parte-1.sql · v0.01 · 2026-12-21
--- Explicación: parte 1 de 4 de la migración v0.06 (la misma que migracion-v0.06.sql,
--- troceada para pegarla por partes): administradores, moderación, denuncias y registro.
--- Pegar en el SQL Editor de Supabase en orden (1, 2, 3, 4) y pulsar Run en cada una.
--- Si alguna da error, se puede volver a ejecutar: no duplica nada.
+-- Trukeka v0.06 · bloque 1 de 9
 
 -- 1. Administradores -------------------------------------------------------------
 create table if not exists public.admins (
@@ -98,45 +94,7 @@ returns void language sql security definer set search_path = public as $$
   values (auth.uid(), p_accion, coalesce(p_objetivo, ''), coalesce(p_detalle, ''), p_denuncia);
 $$;
 
--- Denunciar desde la app (artículo, usuario o conversación)
-create or replace function public.denunciar(p_tipo text, p_id uuid, p_motivo text) returns void
-language plpgsql security definer set search_path = public as $$
-declare
-  v_yo uuid := auth.uid(); v_art uuid; v_usu uuid; v_conv uuid; v_resumen text; v_adm record;
-begin
-  if v_yo is null then raise exception 'No has iniciado sesión'; end if;
-  if char_length(trim(coalesce(p_motivo, ''))) < 3 then raise exception 'Cuenta brevemente el motivo'; end if;
-  if (select count(*) from denuncias where denunciante = v_yo and creado > now() - interval '1 day') >= 10 then
-    raise exception 'Has enviado muchas denuncias hoy; prueba mañana o escribe al email de contacto';
-  end if;
-  if p_tipo = 'articulo' then
-    v_art := p_id;
-    v_usu := (select dueno from articulos where id = p_id);
-    v_resumen := (select titulo from articulos where id = p_id);
-  elsif p_tipo = 'usuario' then
-    v_usu := p_id;
-    v_resumen := (select nombre from perfiles where id = p_id);
-  elsif p_tipo = 'chat' then
-    if not exists(select 1 from conversaciones where id = p_id and v_yo in (a, b)) then
-      raise exception 'Conversación no encontrada';
-    end if;
-    v_conv := p_id;
-    v_usu := (select case when c.a = v_yo then c.b else c.a end from conversaciones c where c.id = p_id);
-    v_resumen := 'Conversación con ' || (select nombre from perfiles where id = v_usu);
-  else
-    raise exception 'Tipo de denuncia no válido';
-  end if;
-  if v_usu is null then raise exception 'No se encuentra lo que denuncias'; end if;
-  if v_usu = v_yo then raise exception 'No puedes denunciarte a ti mismo'; end if;
-  insert into denuncias(denunciante, tipo, articulo, denunciado, conversacion, resumen, motivo)
-    values (v_yo, p_tipo, v_art, v_usu, v_conv, coalesce(v_resumen, ''), left(trim(p_motivo), 1000));
-  for v_adm in select usuario from admins loop
-    perform _avisar(v_adm.usuario, 'Nueva denuncia: ' || coalesce(v_resumen, ''), 'admin/#denuncias');
-  end loop;
-end $$;
-
--- Permisos de las funciones de esta parte
 revoke execute on function public._comprobar_operacion, public._es_admin, public._registrar from public, anon, authenticated;
 grant execute on function public._es_admin to authenticated;
-revoke execute on function public.denunciar, public.soy_admin from public, anon;
-grant execute on function public.denunciar, public.soy_admin to authenticated;
+revoke execute on function public.soy_admin from public, anon;
+grant execute on function public.soy_admin to authenticated;

@@ -1,42 +1,4 @@
--- Trukeka · supabase/v0.06/parte-3.sql · v0.01 · 2026-12-21
--- Explicación: parte 3 de 4 de la migración v0.06 (la misma que migracion-v0.06.sql,
--- troceada para pegarla por partes): suspensión con reclamación e invitaciones de 24 h.
--- Pegar en el SQL Editor de Supabase en orden (1, 2, 3, 4) y pulsar Run en cada una.
--- Si alguna da error, se puede volver a ejecutar: no duplica nada.
-
--- 6. Cuentas suspendidas: solo leer y reclamar ------------------------------------------
--- Cualquier cambio hecho por una cuenta suspendida se rechaza en la base de datos.
--- Lo que hace la otra persona (devolver, confirmar...) o la tarea horaria sí sigue funcionando.
-create or replace function public._suspendido(p_usuario uuid) returns boolean
-language sql stable security definer set search_path = public as $$
-  select exists(select 1 from perfiles where id = p_usuario and suspendido_hasta > now());
-$$;
-create or replace function public._no_suspendido() returns trigger
-language plpgsql security definer set search_path = public as $$
-begin
-  if TG_TABLE_NAME = 'mensajes' and to_jsonb(new)->>'autor' is null then return new; end if; -- mensajes del sistema
-  if auth.uid() is not null and _suspendido(auth.uid()) then
-    raise exception 'Tu cuenta está suspendida: puedes leer y terminar lo que ya está en marcha, pero no publicar, pedir, valorar ni escribir. Si no estás de acuerdo, reclama desde Perfil.';
-  end if;
-  return new;
-end $$;
--- Se bloquea lo nuevo (publicar, editar, pedir, escribir, valorar, apuntarse, favoritos,
--- invitar, cambiar nombre). Lo que ya estaba en marcha (entregas y devoluciones) puede
--- terminarse, para no perjudicar a la otra persona.
-do $$
-declare t text;
-begin
-  foreach t in array array['operaciones','mensajes','val_usuarios','val_articulos','espera','favoritos','invitaciones'] loop
-    execute format('drop trigger if exists trukeka_no_suspendido on public.%I', t);
-    execute format('create trigger trukeka_no_suspendido before insert on public.%I for each row execute function public._no_suspendido()', t);
-  end loop;
-end $$;
-drop trigger if exists trukeka_no_suspendido on public.articulos;
-create trigger trukeka_no_suspendido before insert or update of titulo, descripcion, fotos, operaciones on public.articulos
-  for each row execute function public._no_suspendido();
-drop trigger if exists trukeka_no_suspendido on public.perfiles;
-create trigger trukeka_no_suspendido before update of nombre, pueblo on public.perfiles
-  for each row execute function public._no_suspendido();
+-- Trukeka v0.06 · bloque 7 de 9
 
 -- Reclamar: contra la suspensión propia o contra un artículo propio ocultado.
 create or replace function public.reclamar(p_texto text, p_articulo uuid default null) returns void
@@ -72,8 +34,6 @@ language sql stable security definer set search_path = public as $$
     where tipo = 'reclamacion' and denunciante = auth.uid() and articulo is not distinct from p_articulo
     order by creado desc limit 1) x;
 $$;
-
--- 7. Invitaciones entre usuarios: 24 horas -------------------------------------------------
 
 create or replace function public.crear_invitacion() returns text
 language plpgsql security definer set search_path = public as $$
@@ -135,8 +95,22 @@ begin
   return new;
 end $$;
 
--- Permisos de las funciones de esta parte
-revoke execute on function public._no_suspendido, public._nuevo_usuario, public._suspendido from public, anon, authenticated;
-revoke execute on function public.comprobar_alta, public.crear_invitacion, public.mi_reclamacion, public.reclamar from public, anon;
-grant execute on function public.comprobar_alta, public.crear_invitacion, public.mi_reclamacion, public.reclamar to authenticated;
+create or replace function public.estoy_aqui() returns void
+language sql security definer set search_path = public as $$
+  update perfiles set ultima_actividad = now(), aviso_inactividad = null
+  where id = auth.uid() and (ultima_actividad < now() - interval '1 hour' or aviso_inactividad is not null);
+$$;
+
+-- Carpetas de fotos de cuentas borradas por inactividad. Supabase no deja borrar fotos
+-- desde SQL; el panel de administración las borra solo al abrirse.
+create table if not exists public.fotos_pendientes (
+  carpeta text primary key,
+  creado timestamptz not null default now()
+);
+alter table public.fotos_pendientes enable row level security;
+revoke all on public.fotos_pendientes from anon, authenticated;
+
+revoke execute on function public._nuevo_usuario from public, anon, authenticated;
+revoke execute on function public.comprobar_alta, public.crear_invitacion, public.estoy_aqui, public.mi_reclamacion, public.reclamar from public, anon;
+grant execute on function public.comprobar_alta, public.crear_invitacion, public.estoy_aqui, public.mi_reclamacion, public.reclamar to authenticated;
 grant execute on function public.comprobar_alta to anon;
