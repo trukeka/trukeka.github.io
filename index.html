@@ -1,12 +1,16 @@
 <!--
-  Trukeka · index.html · v0.03 · 2026-12-21
+  Trukeka · index.html · v0.04 · 2026-12-21
   Explicación: página única de la app Trukeka (PWA). Carga estilos, configuración,
   el cliente de Supabase y app.js, que pinta cada pantalla.
+  v0.04: política de seguridad de contenido (CSP): solo carga código propio y habla solo
+  con Supabase y los buscadores de ISBN.
 -->
 <!DOCTYPE html>
 <html lang="es">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://uctiwxuaejmolxliimem.supabase.co; connect-src 'self' https://uctiwxuaejmolxliimem.supabase.co wss://uctiwxuaejmolxliimem.supabase.co https://www.googleapis.com https://openlibrary.org; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; worker-src 'self'; manifest-src 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Trukeka</title>
   <meta name="description" content="Préstamo de puzzles y libros entre vecinos">
