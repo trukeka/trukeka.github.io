@@ -1,5 +1,5 @@
 <!--
-  Trukeka · admin/index.html · v0.02 · 2026-12-21
+  Trukeka · admin/index.html · v0.03 · 2026-12-21
   Explicación: panel de administración de Trukeka. Entrada propia con verificación en
   dos pasos (su sesión no se
   mezcla con la de la app) y solo funciona con cuentas marcadas como administradoras
@@ -9,6 +9,8 @@
 <html lang="es">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://uctiwxuaejmolxliimem.supabase.co; connect-src 'self' https://uctiwxuaejmolxliimem.supabase.co wss://uctiwxuaejmolxliimem.supabase.co https://www.googleapis.com https://openlibrary.org; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; worker-src 'self'; manifest-src 'self'">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="robots" content="noindex, nofollow">
   <title>Trukeka · Administración</title>

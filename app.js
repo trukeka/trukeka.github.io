@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.11 · 2026-12-21
+  Trukeka · app.js · v0.12 · 2026-12-21
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -8,11 +8,12 @@
   administración (admin/). Cuentas suspendidas: entran y leen, pero solo pueden reclamar
   (franja arriba y reclamación en Perfil). Artículos ocultos por moderación avisan a su
   dueño, que puede reclamar. Invitaciones de 24 h. Email visible en Mi cuenta. La app
-  marca la última actividad (borrado por inactividad a los 2 años).
+  marca la última actividad (borrado por inactividad a los 2 años). Sin código en línea
+  (onclick) para la política de seguridad de contenido.
 */
 'use strict';
 
-const VERSION = 'v0.11';
+const VERSION = 'v0.12';
 const NORMAS = 'v1 2026-12-19'; // versión de normas y privacidad que se acepta en el alta
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
@@ -47,7 +48,7 @@ function fallo(e) {
 }
 function traducir(m) {
   if (/Invalid login credentials/i.test(m)) return 'Email o contraseña incorrectos';
-  if (/User already registered/i.test(m)) return 'Ese email ya tiene cuenta';
+  if (/User already registered/i.test(m)) return 'No se ha podido crear la cuenta con ese email. Si ya tienes una, entra o recupera la contraseña';
   if (/Password should be at least/i.test(m)) return 'La contraseña debe tener al menos 8 caracteres';
   if (/Email not confirmed/i.test(m)) return 'Falta confirmar el email (revisa tu correo)';
   if (/Failed to fetch|NetworkError/i.test(m)) return 'Sin conexión. Prueba de nuevo en un momento';
@@ -310,7 +311,8 @@ function pantallaEntrar(modo = 'entrar') {
       });
       if (error) throw error;
       if (!data.session) {
-        vista.innerHTML = `<div class="entrar"><div class="logo">Trukeka</div><div class="tarjeta"><p>Cuenta creada. Revisa tu correo y pulsa el enlace para confirmarla; después entra con tu email y contraseña.</p></div><button class="boton ancho" onclick="location.reload()">Volver</button></div>`;
+        vista.innerHTML = `<div class="entrar"><div class="logo">Trukeka</div><div class="tarjeta"><p>Cuenta creada. Revisa tu correo y pulsa el enlace para confirmarla; después entra con tu email y contraseña.</p></div><button class="boton ancho" id="b-volver">Volver</button></div>`;
+        $('#b-volver').onclick = () => location.reload();
       }
     } catch (e) {
       err.textContent = traducir(e.message || String(e)); err.hidden = false;
@@ -1194,7 +1196,8 @@ async function borrarCuenta() {
     if (fotos && fotos.length) await sb.storage.from('fotos').remove(fotos.map(f => `${E.yo.id}/${f.name}`));
     await rpc('borrar_cuenta', { p_comprobar: false });
     await sb.auth.signOut().catch(() => {});
-    vista.innerHTML = `<div class="entrar"><div class="logo">Trukeka</div><div class="tarjeta"><p>Tu cuenta y todos tus datos se han borrado. Gracias por haber participado.</p></div><button class="boton ancho" onclick="location.hash='';location.reload()">Salir</button></div>`;
+    vista.innerHTML = `<div class="entrar"><div class="logo">Trukeka</div><div class="tarjeta"><p>Tu cuenta y todos tus datos se han borrado. Gracias por haber participado.</p></div><button class="boton ancho" id="b-fin">Salir</button></div>`;
+    $('#b-fin').onclick = () => { location.hash = ''; location.reload(); };
   } catch (e) { fallo(e); pantallaCuenta(); }
 }
 
