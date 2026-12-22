@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.12 · 2026-12-21
+  Trukeka · app.js · v0.13 · 2026-12-22
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -10,10 +10,12 @@
   dueño, que puede reclamar. Invitaciones de 24 h. Email visible en Mi cuenta. La app
   marca la última actividad (borrado por inactividad a los 2 años). Sin código en línea
   (onclick) para la política de seguridad de contenido.
+  v0.13: en la ficha la foto se ve completa y al pulsarla se abre a pantalla completa,
+  con zoom (pellizco, doble toque o rueda) y paso de una foto a otra.
 */
 'use strict';
 
-const VERSION = 'v0.12';
+const VERSION = 'v0.13';
 const NORMAS = 'v1 2026-12-19'; // versión de normas y privacidad que se acepta en el alta
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
@@ -110,6 +112,7 @@ function estrellas(a) {
   return `★ ${(a.estrellas_suma / a.estrellas_n).toFixed(1).replace('.', ',')}`;
 }
 function foto(a) { return (a && a.fotos && a.fotos[0]) || ''; }
+const ICONO_LUPA = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M16 16l5 5M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM10.5 7.5v6M7.5 10.5h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
 function cargando() { vista.innerHTML = '<p class="vacio">Cargando…</p>'; }
 const ICONO_CORAZON = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z" fill="currentColor"/></svg>';
 
@@ -513,7 +516,7 @@ async function pantallaArticulo(id) {
 
   const historial = ops.filter(o => ['en_curso', 'cerrada', 'no_devuelto'].includes(o.estado));
   vista.innerHTML = `
-    <div class="galeria">${a.fotos.length ? a.fotos.map(f => `<img src="${esc(f)}" alt="">`).join('') : `<div class="vacia">Sin foto</div>`}</div>
+    <div class="galeria">${a.fotos.length ? a.fotos.map((f, i) => `<button type="button" data-foto="${i}" aria-label="Ampliar foto ${i + 1} de ${a.fotos.length}"><img src="${esc(f)}" alt=""><span class="lupa">${ICONO_LUPA}</span></button>`).join('') : `<div class="vacia">Sin foto</div>`}</div>
     <div class="fila" style="margin-top:.8rem">
       <h1 class="crece" style="margin:0">${esc(a.titulo)}</h1>
       ${mio ? '' : `<button class="corazon ${esFav ? 'si' : ''}" id="b-fav" style="position:static" aria-label="Favorito">${ICONO_CORAZON}</button>`}
@@ -538,6 +541,7 @@ async function pantallaArticulo(id) {
       ${historial.map(o => `<li>${NOMBRE_OP[o.tipo]} a <b>${esc(o.rec?.nombre)}</b> <small>${fecha(o.entregada_en || o.pedida_en)}${o.devuelta_en ? ' → ' + fecha(o.devuelta_en) : ''} · ${ESTADO_OP[o.estado]}${o.completo === false ? ' · faltaban piezas' : ''}${o.nota_devolucion ? ' · ' + esc(o.nota_devolucion) : ''}</small></li>`).join('')}
     </ul>`;
 
+  $$('[data-foto]').forEach(b => b.onclick = () => abrirVisor(a.fotos, +b.dataset.foto));
   $$('[data-est]').forEach(b => b.onclick = async () => {
     const est = b.dataset.est;
     if (est === 'retirado' && !confirm('¿Retirar el artículo? Dejará de verse en el catálogo. Puedes volver a ofrecerlo luego.')) return;
@@ -560,6 +564,139 @@ async function pantallaArticulo(id) {
   if (bd) bd.onclick = ev => { ev.preventDefault(); denunciar('articulo', a.id, a.titulo); };
   const brA = $('#b-reclamar-art');
   if (brA) brA.onclick = () => dialogoReclamar(a.id, a.titulo);
+}
+
+// Visor de fotos a pantalla completa. Pellizco, doble toque o rueda para ampliar; con la
+// foto ampliada se arrastra para recorrerla y sin ampliar se desliza para pasar a otra.
+// Se cierra con la X, con Escape o con el botón Atrás del móvil.
+function abrirVisor(fotos, inicio) {
+  const MAX = 5, varias = fotos.length > 1;
+  const flecha = d => `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const capa = document.createElement('dialog');
+  capa.className = 'visor';
+  capa.setAttribute('aria-label', 'Foto ampliada');
+  capa.innerHTML = `<div class="visor-zona"><img alt=""></div>
+    <button type="button" class="visor-cerrar" aria-label="Cerrar">${flecha('M6 6l12 12M18 6L6 18')}</button>
+    ${varias ? `<button type="button" class="visor-ant" aria-label="Foto anterior">${flecha('M15 5l-7 7 7 7')}</button>
+    <button type="button" class="visor-sig" aria-label="Foto siguiente">${flecha('M9 5l7 7-7 7')}</button>
+    <span class="visor-cuenta" role="status"></span>` : ''}`;
+  const zona = $('.visor-zona', capa), img = $('img', capa);
+  let i = inicio, k = 1, x = 0, y = 0; // foto actual, aumento y desplazamiento desde el centro
+
+  const pintar = () => { img.style.transform = `translate(${x}px, ${y}px) scale(${k})`; };
+  // No deja arrastrar la foto más allá de sus bordes
+  const limitar = () => {
+    const W = zona.clientWidth, H = zona.clientHeight;
+    const r = Math.min(W / (img.naturalWidth || W), H / (img.naturalHeight || H));
+    const mx = Math.max(0, ((img.naturalWidth || W) * r * k - W) / 2);
+    const my = Math.max(0, ((img.naturalHeight || H) * r * k - H) / 2);
+    x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y));
+  };
+  // Amplía dejando quieto el punto (px, py) que se está tocando
+  const ampliar = (nuevo, px = 0, py = 0) => {
+    nuevo = Math.max(1, Math.min(MAX, nuevo));
+    x = px - (px - x) * nuevo / k; y = py - (py - y) * nuevo / k; k = nuevo;
+    limitar(); pintar();
+  };
+  const ver = n => {
+    i = Math.max(0, Math.min(fotos.length - 1, n));
+    k = 1; x = 0; y = 0; pintar();
+    img.alt = ''; img.src = fotos[i];
+    if (varias) {
+      $('.visor-ant', capa).hidden = i === 0;
+      $('.visor-sig', capa).hidden = i === fotos.length - 1;
+      $('.visor-cuenta', capa).textContent = `${i + 1} de ${fotos.length}`;
+    }
+  };
+
+  const dedos = new Map();
+  let pellizco = null, gesto = null, toque = null;
+  const punto = ev => {
+    const c = zona.getBoundingClientRect();
+    return { x: ev.clientX - c.left - c.width / 2, y: ev.clientY - c.top - c.height / 2 };
+  };
+  const medir = () => {
+    const [a, b] = [...dedos.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  };
+  zona.onpointerdown = ev => {
+    if (ev.button || dedos.size === 2) return;
+    zona.setPointerCapture(ev.pointerId);
+    const p = punto(ev);
+    dedos.set(ev.pointerId, p);
+    if (dedos.size === 1) gesto = { x: p.x, y: p.y, movido: false, varios: false };
+    else { gesto.varios = true; pellizco = medir(); if (k === 1) x = 0; }
+  };
+  zona.onpointermove = ev => {
+    const antes = dedos.get(ev.pointerId);
+    if (!antes) return;
+    const p = punto(ev);
+    dedos.set(ev.pointerId, p);
+    if (dedos.size === 2) {
+      const m = medir();
+      x += m.x - pellizco.x; y += m.y - pellizco.y;
+      ampliar(k * m.d / pellizco.d, m.x, m.y);
+      pellizco = m;
+      return;
+    }
+    if (Math.hypot(p.x - gesto.x, p.y - gesto.y) > 10) gesto.movido = true;
+    if (k > 1) { x += p.x - antes.x; y += p.y - antes.y; limitar(); pintar(); }
+    else if (varias && gesto.movido && !gesto.varios) { x = p.x - gesto.x; pintar(); }
+  };
+  zona.onpointerup = zona.onpointercancel = ev => {
+    if (!dedos.delete(ev.pointerId)) return;
+    pellizco = null;
+    if (dedos.size) return;
+    const p = punto(ev), dx = p.x - gesto.x, dy = p.y - gesto.y;
+    const cancelado = ev.type === 'pointercancel';
+    if (k === 1) {
+      const pasar = !cancelado && !gesto.varios && varias && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy);
+      const n = i + (dx < 0 ? 1 : -1);
+      if (pasar && fotos[n]) { toque = null; ver(n); return; }
+      x = 0; y = 0; pintar();
+    }
+    if (cancelado || gesto.movido || gesto.varios) { toque = null; return; }
+    if (toque && ev.timeStamp - toque.t < 350 && Math.hypot(p.x - toque.x, p.y - toque.y) < 40) {
+      toque = null;
+      ampliar(k > 1 ? 1 : 2.5, p.x, p.y);
+    } else toque = { t: ev.timeStamp, x: p.x, y: p.y };
+  };
+  zona.addEventListener('wheel', ev => {
+    ev.preventDefault();
+    const p = punto(ev);
+    ampliar(k * Math.exp(-ev.deltaY / 400), p.x, p.y);
+  }, { passive: false });
+
+  // Al abrir se añade un paso al historial para que Atrás cierre el visor y no la ficha
+  let cerrando = false;
+  const cerrar = () => { if (!cerrando) { cerrando = true; history.back(); } };
+  const alGirar = () => { limitar(); pintar(); };
+  const quitar = () => {
+    cerrando = true;
+    window.removeEventListener('popstate', quitar);
+    window.removeEventListener('resize', alGirar);
+    capa.close(); capa.remove();
+  };
+  capa.addEventListener('cancel', ev => { ev.preventDefault(); cerrar(); });
+  capa.addEventListener('close', cerrar);
+  capa.addEventListener('keydown', ev => {
+    if (ev.key === 'ArrowLeft') ver(i - 1);
+    else if (ev.key === 'ArrowRight') ver(i + 1);
+    else if (ev.key === '+') ampliar(k * 1.5);
+    else if (ev.key === '-') ampliar(k / 1.5);
+  });
+  $('.visor-cerrar', capa).onclick = cerrar;
+  if (varias) {
+    $('.visor-ant', capa).onclick = () => ver(i - 1);
+    $('.visor-sig', capa).onclick = () => ver(i + 1);
+  }
+  img.onerror = () => { img.alt = 'No se ha podido cargar la foto'; };
+  window.addEventListener('resize', alGirar);
+  document.body.appendChild(capa);
+  capa.showModal();
+  history.pushState({ visor: true }, '');
+  window.addEventListener('popstate', quitar);
+  ver(inicio);
 }
 
 async function pedir(a, tipo) {
