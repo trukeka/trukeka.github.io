@@ -1,5 +1,5 @@
 <!--
-  Trukeka · legal/privacidad.html · v0.05 · 2026-12-21
+  Trukeka · legal/privacidad.html · v0.06 · 2026-12-24
   Explicación: política de privacidad de Trukeka (RGPD y LOPDGDD). Plantilla de partida:
   revisar con un abogado de derecho digital antes de abrir la app al pueblo.
 -->
@@ -18,7 +18,7 @@
 <main>
   <a class="volver" href="../">‹ Volver a Trukeka</a>
   <h1>Política de privacidad</h1>
-  <p class="tenue">Versión 1 · 19 de diciembre de 2026</p>
+  <p class="tenue">Versión 2 · 24 de diciembre de 2026</p>
 
   <p>Trukeka es una app gratuita para que los vecinos se presten, se den o se intercambien puzzles y libros. Aquí explicamos qué datos tratamos, para qué y qué puedes hacer con ellos.</p>
 
@@ -33,6 +33,8 @@
     <li><b>Mensajes</b> del chat con otros usuarios.</li>
     <li><b>Moderación:</b> denuncias y reclamaciones que envías o que te afectan, la decisión tomada con su motivo y, si la hay, la suspensión de tu cuenta.</li>
     <li><b>Última actividad:</b> la fecha en que abriste la app por última vez, para borrar las cuentas que llevan 2 años sin usarse.</li>
+    <li><b>Lista de avisos:</b> si no tienes invitación y nos lo pides, tu email, la fecha y el texto que aceptaste.</li>
+    <li><b>Intentos de alta:</b> una huella cifrada de tu dirección IP al comprobar un código o usar la lista de avisos, para frenar a quien pruebe códigos al azar. No guardamos la IP.</li>
     <li><b>Datos técnicos:</b> la dirección IP y el tipo de navegador que los proveedores registran al servir la app.</li>
   </ul>
   <p>No pedimos teléfono, dirección, fecha de nacimiento ni datos sensibles. No hay publicidad ni herramientas de analítica.</p>
@@ -44,6 +46,7 @@
   <table>
     <tr><th>Finalidad</th><th>Base legal</th></tr>
     <tr><td>Crear tu cuenta y hacer funcionar Trukeka: catálogo, préstamos, créditos, chat y avisos.</td><td>Ejecución de las normas de uso que aceptas al registrarte (art. 6.1.b RGPD).</td></tr>
+    <tr><td>Avisarte por email, una sola vez, de que se ha abierto el registro.</td><td>Tu consentimiento (art. 6.1.a RGPD y art. 21 LSSI). Puedes retirarlo cuando quieras.</td></tr>
     <tr><td>Mantener la app segura, atender denuncias y evitar abusos.</td><td>Interés legítimo en que el servicio funcione y sea seguro (art. 6.1.f RGPD).</td></tr>
     <tr><td>Cumplir obligaciones legales, como responder a una autoridad.</td><td>Obligación legal (art. 6.1.c RGPD).</td></tr>
   </table>
@@ -51,7 +54,9 @@
 
   <h2>5. Cuánto tiempo los guardamos</h2>
   <ul>
-    <li>Mientras tengas la cuenta.</li>
+    <li>Los datos de tu cuenta, mientras la tengas.</li>
+    <li>El email de la lista de avisos, hasta que te avisemos, te quites o crees tu cuenta y, como máximo, 12 meses.</li>
+    <li>La huella de los intentos de alta, 2 días como máximo.</li>
     <li>Si borras la cuenta, se borra todo: perfil, artículos, fotos, préstamos, valoraciones, conversaciones y créditos. Las conversaciones y préstamos compartidos desaparecen también para la otra persona.</li>
     <li>Si una cuenta pasa 2 años sin usarse, avisamos en la app y por email y, si no vuelves a entrar en 30 días, la borramos con todos sus datos.</li>
     <li>Hay una copia de seguridad semanal que se sustituye cada semana, así que lo borrado desaparece de ella en un máximo de 7 días.</li>
@@ -63,6 +68,7 @@
     <tr><th>Proveedor</th><th>Para qué</th><th>Dónde</th></tr>
     <tr><td>Supabase Inc.</td><td>Base de datos, fotos e inicio de sesión.</td><td>Servidores en Frankfurt (UE). Empresa de EE. UU., con contrato de encargado y cláusulas contractuales tipo de la UE.</td></tr>
     <tr><td>GitHub Inc. (GitHub Pages)</td><td>Alojar la web de la app. Recibe tu IP al abrirla.</td><td>EE. UU., adherida al Marco de Privacidad de Datos UE-EE. UU.</td></tr>
+    <tr><td>Google (Gmail)</td><td>Correo de contacto y envío del aviso a la lista.</td><td>EE. UU., adherida al Marco de Privacidad de Datos UE-EE. UU.</td></tr>
     <tr><td>Google Books y Open Library (Internet Archive)</td><td>Solo si buscas un libro por ISBN: reciben el ISBN y tu IP.</td><td>EE. UU.</td></tr>
   </table>
 
@@ -73,18 +79,22 @@
   <p>Si alguien denuncia un artículo, un perfil o una conversación, el responsable podrá revisar ese contenido, incluida esa conversación (solo esa), para valorar la denuncia y actuar. Cada lectura queda anotada.</p>
   <p>Guardamos la denuncia (quién la hace, qué se denuncia y el motivo) y la decisión tomada con su explicación, para poder demostrar cómo se atendió. Se borran 2 años después de resolverse.</p>
 
-  <h2>9. Tus derechos</h2>
-  <p>Puedes pedir acceso a tus datos, rectificarlos, suprimirlos, oponerte o limitar su tratamiento y llevártelos (portabilidad). Escribe a <span class="email"></span> desde el email de tu cuenta. Respondemos en un plazo máximo de un mes.</p>
+  <h2 id="lista">9. Lista de avisos</h2>
+  <p>Durante la prueba solo se entra con invitación. Si no tienes, puedes dejar tu email para que te avisemos cuando se abra el registro. Es voluntario, solo sirve para ese aviso y no recibirás publicidad.</p>
+  <p>Para quitarte, abre Trukeka, pulsa «Crear cuenta», «No tengo código», escribe tu email y pulsa «Quitar mi email de la lista». También puedes escribir a <span class="email"></span>. Si alguien apuntó tu email sin permiso, puedes quitarlo igual.</p>
+
+  <h2>10. Tus derechos</h2>
+  <p>Puedes pedir acceso a tus datos, rectificarlos, suprimirlos, oponerte o limitar su tratamiento y llevártelos (portabilidad). Escribe a <span class="email"></span> desde el email de tu cuenta o de la lista de avisos. Respondemos en un plazo máximo de un mes.</p>
   <p>Puedes cambiar tu nombre y pueblo desde Perfil y <a href="borrar-cuenta.html">borrar tu cuenta</a> tú mismo desde la app.</p>
   <p>Si crees que no hemos tratado bien tus datos, puedes reclamar ante la Agencia Española de Protección de Datos (<a href="https://www.aepd.es">www.aepd.es</a>).</p>
 
-  <h2>10. Edad mínima</h2>
+  <h2>11. Edad mínima</h2>
   <p>Trukeka es solo para mayores de 18 años, porque implica quedar en persona con otros usuarios.</p>
 
-  <h2>11. Seguridad</h2>
+  <h2>12. Seguridad</h2>
   <p>Todo viaja cifrado (HTTPS), las contraseñas se guardan cifradas y la base de datos solo deja a cada usuario ver y cambiar lo que le corresponde. Si detectamos una brecha que afecte a tus datos, lo comunicaremos a la AEPD en 72 horas y a ti si hay riesgo alto.</p>
 
-  <h2>12. Cambios</h2>
+  <h2>13. Cambios</h2>
   <p>Si cambiamos esta política, lo avisaremos en la app. La fecha de arriba indica la versión vigente.</p>
 
   <nav class="pie">

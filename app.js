@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.12 · 2026-12-21
+  Trukeka · app.js · v0.14 · 2026-12-24
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -10,11 +10,14 @@
   dueño, que puede reclamar. Invitaciones de 24 h. Email visible en Mi cuenta. La app
   marca la última actividad (borrado por inactividad a los 2 años). Sin código en línea
   (onclick) para la política de seguridad de contenido.
+  v0.14: el alta pide primero el código y, si vale, el resto de datos. Quien no tiene
+  código puede dejar su email para un único aviso cuando se abra el registro.
 */
 'use strict';
 
-const VERSION = 'v0.12';
-const NORMAS = 'v1 2026-12-19'; // versión de normas y privacidad que se acepta en el alta
+const VERSION = 'v0.14';
+const NORMAS = 'v2 2026-12-24'; // versión de normas y privacidad que se acepta en el alta
+const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de avisos
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
@@ -260,28 +263,12 @@ function pantallaEntrar(modo = 'entrar') {
       <div class="botones"><button class="boton ancho">Entrar</button></div>
       <p class="ayuda"><a href="#" id="olvido">He olvidado la contraseña</a></p>
     </form>
-    <form id="f-alta" ${modo === 'alta' ? '' : 'hidden'}>
-      <label>Nombre de usuario (lo verán los demás)</label><input type="text" name="nombre" maxlength="30" autocomplete="nickname" required>
-      <label>Pueblo</label><input type="text" name="pueblo" maxlength="60" list="lista-pueblos" autocomplete="off" required>
-      <datalist id="lista-pueblos"></datalist>
-      <label>Email</label><input type="email" name="email" autocomplete="email" required>
-      <label>Contraseña (mínimo 8 caracteres)</label><input type="password" name="clave" minlength="8" autocomplete="new-password" required>
-      <label>Código de invitación</label><input type="text" name="codigo" placeholder="TK-XXXXXX" autocapitalize="characters">
-      <p class="ayuda">Te lo da un vecino que ya usa Trukeka, desde su Perfil.</p>
-      <label class="casilla"><input type="checkbox" name="acepto" required>
-        <span>Tengo 18 años o más y acepto las <a href="legal/normas.html" target="_blank" rel="noopener">normas de uso</a> y la <a href="legal/privacidad.html" target="_blank" rel="noopener">política de privacidad</a>.</span></label>
-      <p class="error" hidden></p>
-      <div class="botones"><button class="boton ancho">Crear cuenta</button></div>
-      <p class="ayuda">Al entrar recibes 3 créditos. Pedir algo retiene 1 crédito como fianza hasta que lo devuelves; prestar te hace ganar créditos.</p>
-    </form>
+    <div id="alta" ${modo === 'alta' ? '' : 'hidden'}></div>
     <p class="ayuda enlaces-legales"><a href="legal/normas.html">Normas de uso</a> · <a href="legal/privacidad.html">Privacidad</a> · <a href="legal/contacto.html">Contacto</a></p>
   </div>`;
   $$('.pestanas button').forEach(b => b.onclick = () => pantallaEntrar(b.dataset.m));
-  sb.rpc('pueblos').then(({ data }) => {
-    const dl = $('#lista-pueblos');
-    if (dl && data) dl.innerHTML = data.map(p => `<option value="${esc(p)}">`).join('');
-  });
-  const fe = $('#f-entrar'), fa = $('#f-alta');
+  if (modo === 'alta') empezarAlta();
+  const fe = $('#f-entrar');
   fe.onsubmit = async ev => {
     ev.preventDefault();
     const err = $('.error', fe), btn = $('button', fe);
@@ -297,26 +284,131 @@ function pantallaEntrar(modo = 'entrar') {
     const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname + '#/nueva-clave' });
     if (error) fallo(error); else aviso('Si el email existe, te llegará un enlace para cambiar la contraseña', 5000);
   };
-  fa.onsubmit = async ev => {
+}
+
+// Alta en dos pasos: primero el código y, si vale, los datos. Aquí solo se comprueba para
+// no hacer escribir de más: el servidor vuelve a comprobar el código y lo gasta al crear la cuenta.
+async function empezarAlta() {
+  let hace = true;
+  try { hace = await rpc('hace_falta_codigo'); } catch (e) { console.warn(e); }
+  if (!$('#alta') || $('#alta').hidden) return; // ha cambiado de pestaña mientras tanto
+  if (hace) altaCodigo(); else altaDatos(null);
+}
+
+// Envía un formulario: bloquea sus botones mientras tanto y muestra el error debajo
+async function enviar(f, accion) {
+  const err = $('.error', f), botones = $$('button', f);
+  err.hidden = true; botones.forEach(b => { b.disabled = true; });
+  try { await accion(); } catch (e) {
+    err.textContent = traducir(e.message || String(e)); err.hidden = false;
+  } finally { botones.forEach(b => { b.disabled = false; }); }
+}
+
+function altaCodigo(error = '') {
+  $('#alta').innerHTML = `
+    <form id="f-codigo">
+      <label for="a-codigo">Código de invitación</label>
+      <input type="text" id="a-codigo" name="codigo" placeholder="TK-XXXXXXXX" maxlength="20" autocapitalize="characters" autocomplete="off" spellcheck="false" required>
+      <p class="ayuda">Te lo da un vecino que ya usa Trukeka, desde su Perfil.</p>
+      <p class="error" role="alert" ${error ? '' : 'hidden'}>${esc(error)}</p>
+      <div class="botones"><button class="boton ancho">Continuar</button></div>
+      <button type="button" class="boton discreto ancho" id="b-sin-codigo">No tengo código</button>
+    </form>`;
+  const f = $('#f-codigo');
+  f.onsubmit = ev => {
     ev.preventDefault();
-    const err = $('.error', fa), btn = $('button', fa);
-    err.hidden = true; btn.disabled = true;
-    try {
-      const nombre = fa.nombre.value.trim(), codigo = fa.codigo.value.trim().toUpperCase();
-      const problema = await rpc('comprobar_alta', { p_nombre: nombre, p_codigo: codigo });
+    const codigo = f.codigo.value.replace(/\s+/g, '').replace(/[‐‑–—]/g, '-').toUpperCase();
+    enviar(f, async () => {
+      const problema = await rpc('validar_codigo', { p_codigo: codigo });
+      if (problema) throw new Error(problema);
+      altaDatos(codigo);
+    });
+  };
+  $('#b-sin-codigo').onclick = altaSinCodigo;
+}
+
+// codigo: el ya comprobado, o null si el registro es libre (entonces se puede poner uno, opcional)
+function altaDatos(codigo) {
+  $('#alta').innerHTML = `
+    <form id="f-alta">
+      ${codigo ? `<p class="fila"><span class="crece">Código <span class="codigo">${esc(codigo)}</span> correcto</span>
+        <button type="button" class="boton discreto peque" id="b-otro">Cambiar</button></p>` : ''}
+      <label for="a-nombre">Nombre de usuario (lo verán los demás)</label><input type="text" id="a-nombre" name="nombre" maxlength="30" autocomplete="nickname" required>
+      <label for="a-pueblo">Pueblo</label><input type="text" id="a-pueblo" name="pueblo" maxlength="60" list="lista-pueblos" autocomplete="off" required>
+      <datalist id="lista-pueblos"></datalist>
+      <label for="a-email">Email</label><input type="email" id="a-email" name="email" autocomplete="email" required>
+      <label for="a-clave">Contraseña (mínimo 8 caracteres)</label><input type="password" id="a-clave" name="clave" minlength="8" autocomplete="new-password" required>
+      ${codigo ? '' : `<label for="a-opcional">Código de invitación (opcional)</label><input type="text" id="a-opcional" name="codigo" maxlength="20" autocapitalize="characters" autocomplete="off">`}
+      <label class="casilla"><input type="checkbox" name="acepto" required>
+        <span>Tengo 18 años o más y acepto las <a href="legal/normas.html" target="_blank" rel="noopener">normas de uso</a> y la <a href="legal/privacidad.html" target="_blank" rel="noopener">política de privacidad</a>.</span></label>
+      <p class="error" role="alert" hidden></p>
+      <div class="botones"><button class="boton ancho">Crear cuenta</button></div>
+      <p class="ayuda">Al entrar recibes 3 créditos. Pedir algo retiene 1 crédito como fianza hasta que lo devuelves; prestar te hace ganar créditos.</p>
+    </form>`;
+  const f = $('#f-alta');
+  if (codigo) { $('#b-otro').onclick = () => altaCodigo(); f.nombre.focus(); }
+  sb.rpc('pueblos').then(({ data }) => {
+    const dl = $('#lista-pueblos');
+    if (dl && data) dl.innerHTML = data.map(p => `<option value="${esc(p)}">`).join('');
+  });
+  f.onsubmit = ev => {
+    ev.preventDefault();
+    enviar(f, async () => {
+      const nombre = f.nombre.value.trim(), cod = codigo || f.codigo.value.trim().toUpperCase();
+      const problema = await rpc('comprobar_alta', { p_nombre: nombre, p_codigo: cod });
+      // El código ha caducado o lo ha gastado otro mientras se rellenaban los datos
+      if (problema && codigo && /^Código/.test(problema)) return altaCodigo(problema);
       if (problema) throw new Error(problema);
       const { data, error } = await sb.auth.signUp({
-        email: fa.email.value.trim(), password: fa.clave.value,
-        options: { data: { nombre, pueblo: fa.pueblo.value.trim(), codigo, acepta: NORMAS, acepta_en: new Date().toISOString() }, emailRedirectTo: location.origin + location.pathname },
+        email: f.email.value.trim(), password: f.clave.value,
+        options: { data: { nombre, pueblo: f.pueblo.value.trim(), codigo: cod, acepta: NORMAS, acepta_en: new Date().toISOString() }, emailRedirectTo: location.origin + location.pathname },
       });
       if (error) throw error;
       if (!data.session) {
         vista.innerHTML = `<div class="entrar"><div class="logo">Trukeka</div><div class="tarjeta"><p>Cuenta creada. Revisa tu correo y pulsa el enlace para confirmarla; después entra con tu email y contraseña.</p></div><button class="boton ancho" id="b-volver">Volver</button></div>`;
         $('#b-volver').onclick = () => location.reload();
       }
-    } catch (e) {
-      err.textContent = traducir(e.message || String(e)); err.hidden = false;
-    } finally { btn.disabled = false; }
+    });
+  };
+}
+
+// Sin código: deja su email para un único aviso cuando se abra el registro. Si cambia el
+// texto de la casilla, sube CONSENTIMIENTO_AVISO y anótalo en el registro de actividades.
+function altaSinCodigo() {
+  $('#alta').innerHTML = `
+    <form id="f-lista">
+      <h2>¿Te avisamos cuando se abra?</h2>
+      <p>Trukeka está en pruebas y ahora solo se entra con invitación. Déjanos tu email y te escribiremos una sola vez, cuando cualquiera pueda crear su cuenta.</p>
+      <label for="a-aviso">Email</label><input type="email" id="a-aviso" name="email" maxlength="254" autocomplete="email" required>
+      <label class="casilla"><input type="checkbox" name="acepto" required>
+        <span>Tengo 18 años o más y quiero que Trukeka guarde mi email para avisarme de la apertura del registro.</span></label>
+      <p class="ayuda"><b>Responsable:</b> Jose Luis Rivas. <b>Para qué:</b> solo ese aviso, sin publicidad. <b>Base legal:</b> tu consentimiento. <b>Hasta cuándo:</b> se borra después de avisarte y, como mucho, a los 12 meses. <b>Tus derechos:</b> puedes quitarte cuando quieras con el botón de abajo. Más en la <a href="legal/privacidad.html#lista" target="_blank" rel="noopener">política de privacidad</a>.</p>
+      <p class="error" role="alert" hidden></p>
+      <div class="botones"><button class="boton ancho">Avisadme</button></div>
+      <div class="botones">
+        <button type="button" class="boton discreto peque" id="b-con-codigo">Ya tengo código</button>
+        <button type="button" class="boton discreto peque" id="b-quitar">Quitar mi email de la lista</button>
+      </div>
+    </form>`;
+  const f = $('#f-lista');
+  const hecho = texto => {
+    $('#alta').innerHTML = `<div class="tarjeta" role="status"><p>${texto}</p></div><button class="boton secundario ancho" id="b-con-codigo">Volver</button>`;
+    $('#b-con-codigo').onclick = () => altaCodigo();
+  };
+  $('#b-con-codigo').onclick = () => altaCodigo();
+  f.onsubmit = ev => {
+    ev.preventDefault();
+    enviar(f, async () => {
+      await rpc('apuntarme_aviso', { p_email: f.email.value.trim(), p_consentimiento: CONSENTIMIENTO_AVISO });
+      hecho('Apuntado. Te escribiremos cuando se abra el registro. Si cambias de idea, vuelve a «No tengo código» y quita tu email de la lista.');
+    });
+  };
+  $('#b-quitar').onclick = () => {
+    if (!f.email.reportValidity()) return;
+    enviar(f, async () => {
+      await rpc('quitarme_aviso', { p_email: f.email.value.trim() });
+      hecho('Hecho. Si tu email estaba en la lista, ya está borrado.');
+    });
   };
 }
 
