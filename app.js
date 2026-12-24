@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.12 · 2026-12-21
+  Trukeka · app.js · v0.15 · 2026-12-24
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -10,11 +10,13 @@
   dueño, que puede reclamar. Invitaciones de 24 h. Email visible en Mi cuenta. La app
   marca la última actividad (borrado por inactividad a los 2 años). Sin código en línea
   (onclick) para la política de seguridad de contenido.
+  v0.15: ampliar un préstamo lo pide quien tiene el artículo y lo confirma el dueño
+  (necesita supabase/migracion-v0.09.sql).
 */
 'use strict';
 
-const VERSION = 'v0.12';
-const NORMAS = 'v1 2026-12-19'; // versión de normas y privacidad que se acepta en el alta
+const VERSION = 'v0.15';
+const NORMAS = 'v2 2026-12-24'; // versión de normas y privacidad que se acepta en el alta
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
@@ -214,7 +216,7 @@ async function refrescarGlobos() {
     const [{ count: avisos }, bandeja, pendientes] = await Promise.all([
       sb.from('avisos').select('id', { count: 'exact', head: true }).eq('usuario', E.yo.id).eq('leido', false),
       rpc('bandeja'),
-      q(sb.from('operaciones').select('id', { count: 'exact' }).eq('dueno', E.yo.id).eq('estado', 'pedida')),
+      q(sb.from('operaciones').select('id', { count: 'exact' }).eq('dueno', E.yo.id).or('estado.eq.pedida,and(estado.eq.en_curso,ampliacion.eq.pedida)')),
     ]);
     ponerGlobo('#globo-avisos', avisos || 0);
     ponerGlobo('#globo-bandeja', (bandeja || []).reduce((s, c) => s + Number(c.no_leidos || 0), 0));
@@ -806,6 +808,7 @@ async function pantallaPrestamos() {
   const recibidas = ops.filter(o => o.dueno === yo && o.estado === 'pedida');
   const tengo = ops.filter(o => o.receptor === yo && ['reservada', 'en_curso'].includes(o.estado));
   const fuera = ops.filter(o => o.dueno === yo && ['reservada', 'en_curso'].includes(o.estado));
+  const ampliaciones = fuera.filter(o => o.estado === 'en_curso' && o.ampliacion === 'pedida');
   const enviadas = ops.filter(o => o.receptor === yo && o.estado === 'pedida');
   const porValorar = ops.filter(o => ['cerrada', 'no_devuelto'].includes(o.estado) && !valoradas.has(o.id));
   const pasadas = ops.filter(o => ['cerrada', 'no_devuelto', 'cancelada', 'rechazada', 'caducada'].includes(o.estado));
@@ -830,6 +833,18 @@ async function pantallaPrestamos() {
     const d = diasHasta(o.vence);
     return `<p class="ayuda">${d > 0 ? `Quedan ${d} días (vence el ${fecha(o.vence)})` : d === 0 ? 'Vence hoy' : `Venció hace ${-d} días`}${o.ampliada ? ' · ampliado' : ''}</p>`;
   };
+  // Fecha a la que pasaría el préstamo si el dueño acepta (si ya venció, cuenta desde hoy; igual que en el servidor)
+  const fechaAmpliada = o => {
+    const d = new Date(); d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() + Math.max(diasHasta(o.vence), 0) + 21);
+    return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+  };
+  const notaAmpliacion = o => {
+    if (o.estado !== 'en_curso' || !o.ampliacion) return '';
+    const mio = o.dueno === yo;
+    if (o.ampliacion === 'pedida') return `<p class="ayuda">${mio ? 'Te ha pedido 21 días más. Responde arriba, en «Peticiones para ti».' : `Has pedido 21 días más. Falta que ${esc(o.due?.nombre)} lo confirme; hasta entonces la fecha no cambia.`}</p>`;
+    return `<p class="ayuda">${mio ? 'No has aceptado ampliarlo.' : `${esc(o.due?.nombre)} no ha aceptado ampliarlo.`}</p>`;
+  };
   const botonEntrega = o => {
     if (o.estado !== 'reservada') return '';
     if (!o.entrega_marcada_por) return `<button class="boton peque" data-acc="entregado" data-op="${o.id}">Marcar entregado</button>`;
@@ -838,19 +853,21 @@ async function pantallaPrestamos() {
   };
 
   let html = `<h1>Préstamos</h1>`;
-  if (recibidas.length) html += `<h2>Peticiones para ti</h2>` + recibidas.map(o => tarjeta(o,
+  if (recibidas.length || ampliaciones.length) html += `<h2>Peticiones para ti</h2>` + ampliaciones.map(o => tarjeta(o,
+    `<button class="boton peque" data-acc="ampliar-si" data-op="${o.id}">Aceptar</button><button class="boton peligro peque" data-acc="ampliar-no" data-op="${o.id}">Rechazar</button>`,
+    `<p><b>Pide 21 días más.</b> Ahora vence el ${fecha(o.vence)}; si aceptas, pasa al ${fechaAmpliada(o)}.</p>`)).join('') + recibidas.map(o => tarjeta(o,
     `<button class="boton peque" data-acc="aceptar" data-op="${o.id}">Aceptar</button><button class="boton peligro peque" data-acc="rechazar" data-op="${o.id}">Rechazar</button>`)).join('');
   if (porValorar.length) html += `<h2>Por valorar</h2>` + porValorar.map(o => tarjeta(o, `<button class="boton peque" data-acc="valorar" data-op="${o.id}">Valorar</button>`)).join('');
   html += `<h2>De otros</h2>` + (tengo.length ? tengo.map(o => tarjeta(o,
     botonEntrega(o) +
-    (o.estado === 'en_curso' && o.tipo === 'prestamo' && !o.ampliada ? `<button class="boton secundario peque" data-acc="ampliar" data-op="${o.id}">Pedir 21 días más</button>` : '') +
+    (o.estado === 'en_curso' && o.tipo === 'prestamo' && !o.ampliada && !o.ampliacion ? `<button class="boton secundario peque" data-acc="ampliar" data-op="${o.id}">Pedir 21 días más</button>` : '') +
     (o.estado === 'reservada' ? `<button class="boton peligro peque" data-acc="cancelar" data-op="${o.id}">Cancelar</button>` : ''),
-    plazo(o) + (o.art?.en_plancha && o.estado === 'en_curso' ? '<p class="ayuda">Recuerda devolverlo montado en la plancha (forro).</p>' : ''))).join('') : '<p class="tenue">Nada ahora mismo.</p>');
+    plazo(o) + notaAmpliacion(o) + (o.art?.en_plancha && o.estado === 'en_curso' ? '<p class="ayuda">Recuerda devolverlo montado en la plancha (forro).</p>' : ''))).join('') : '<p class="tenue">Nada ahora mismo.</p>');
   html += `<h2>Lo mío fuera</h2>` + (fuera.length ? fuera.map(o => tarjeta(o,
     botonEntrega(o) +
     (o.estado === 'en_curso' ? `<button class="boton peque" data-acc="devuelto" data-op="${o.id}" data-puzzle="${o.art?.categoria === 'puzzle' ? 1 : ''}">Confirmar devolución</button>` : '') +
     (o.estado === 'en_curso' && diasHasta(o.vence) < 0 ? `<button class="boton peligro peque" data-acc="nodevuelto" data-op="${o.id}">No devuelto</button>` : ''),
-    plazo(o))).join('') : '<p class="tenue">Nada prestado ni reservado.</p>');
+    plazo(o) + notaAmpliacion(o))).join('') : '<p class="tenue">Nada prestado ni reservado.</p>');
   const filaArt = a => `<a class="tarjeta fila" href="#/articulo/${a.id}" style="color:inherit">
       ${foto(a) ? `<img src="${esc(foto(a))}" alt="" style="width:48px;height:48px;object-fit:cover;border-radius:8px">` : ''}
       <span class="crece"><b>${esc(a.titulo)}</b><br><small class="tenue">${a.categoria === 'puzzle' ? (a.piezas ? a.piezas + ' piezas' : 'Puzzle') : (a.autor || 'Libro')}</small></span>${badge(a.estado)}</a>`;
@@ -880,7 +897,9 @@ async function accionOperacion(acc, op, esPuzzle, o) {
       const r = await rpc('marcar_entregado', { p_op: op });
       aviso(r === 'marcado' ? 'Marcado. Falta que la otra persona lo confirme.' : 'Entrega confirmada');
     }
-    else if (acc === 'ampliar') { await rpc('ampliar_prestamo', { p_op: op }); aviso('Préstamo ampliado 21 días'); }
+    else if (acc === 'ampliar') { await rpc('ampliar_prestamo', { p_op: op }); aviso('Ampliación pedida. Falta que el dueño la confirme.'); }
+    else if (acc === 'ampliar-si') { await rpc('responder_ampliacion', { p_op: op, p_aceptar: true }); aviso('Préstamo ampliado 21 días'); }
+    else if (acc === 'ampliar-no') { if (!confirm('¿Rechazar la ampliación? La fecha de devolución no cambia.')) return; await rpc('responder_ampliacion', { p_op: op, p_aceptar: false }); aviso('Ampliación rechazada'); }
     else if (acc === 'devuelto') { const ok = await dialogoDevolucion(op, esPuzzle); if (!ok) return; }
     else if (acc === 'nodevuelto') {
       if (!confirm('¿Cerrar como NO devuelto? Te quedas el crédito de fianza y el artículo deja de ofrecerse.')) return;
