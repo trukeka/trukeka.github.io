@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.16 · 2026-12-24
+  Trukeka · app.js · v0.17 · 2026-12-24
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -14,11 +14,13 @@
   (necesita supabase/migracion-v0.09.sql).
   v0.16: en la ficha la foto se ve completa y al pulsarla se abre a pantalla completa,
   con zoom (pellizco, doble toque o rueda) y paso de una foto a otra.
+  v0.17: notificaciones al móvil (Web Push). Se activan en Avisos, Perfil o el catálogo
+  (necesita supabase/v0.10 y la función «notificar»; sin ellas no se ofrecen).
 */
 'use strict';
 
-const VERSION = 'v0.16';
-const NORMAS = 'v2 2026-12-24'; // versión de normas y privacidad que se acepta en el alta
+const VERSION = 'v0.17';
+const NORMAS = 'v3 2026-12-24'; // versión de normas y privacidad que se acepta en el alta
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
@@ -30,6 +32,7 @@ const E = {
   canal: null,       // canal de tiempo real
   chatAbierto: null, // id de la conversación en pantalla
   instalar: null,    // evento beforeinstallprompt
+  clavePush: null,   // clave pública de las notificaciones (null = aún no disponibles)
 };
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -118,6 +121,106 @@ const ICONO_LUPA = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden=
 function cargando() { vista.innerHTML = '<p class="vacio">Cargando…</p>'; }
 const ICONO_CORAZON = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z" fill="currentColor"/></svg>';
 
+/* ---------- notificaciones al móvil ---------- */
+const PUSH_DE = 'trukeka-push-de'; // cuenta que las activó en este móvil
+const PUSH_NO = 'trukeka-push-no'; // pulsó «Ahora no» en el catálogo
+const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const instalada = () => matchMedia('(display-mode: standalone)').matches || !!navigator.standalone;
+const hayPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const enBase64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const deBase64 = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+
+async function suscripcionPush() {
+  const reg = await navigator.serviceWorker.getRegistration();
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+// 'no' (no se ofrecen), 'instalar' (iPhone sin instalar), 'bloqueadas', 'activas' o 'inactivas'
+async function estadoPush() {
+  if (!E.clavePush) return 'no';
+  if (!hayPush()) return esIOS && !instalada() ? 'instalar' : 'no';
+  if (Notification.permission === 'denied') return 'bloqueadas';
+  const activa = Notification.permission === 'granted' && localStorage.getItem(PUSH_DE) === E.yo.id && await suscripcionPush().catch(() => null);
+  return activa ? 'activas' : 'inactivas';
+}
+async function suscribirPush() {
+  const reg = await navigator.serviceWorker.ready;
+  let s = await reg.pushManager.getSubscription();
+  // si la clave ha cambiado, la suscripción anterior ya no sirve
+  if (s && s.options.applicationServerKey && enBase64(s.options.applicationServerKey) !== E.clavePush) { await s.unsubscribe(); s = null; }
+  s = s || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: deBase64(E.clavePush) });
+  const { endpoint, keys } = s.toJSON();
+  await rpc('push_activar', { p_punto: endpoint, p_p256dh: keys.p256dh, p_auth: keys.auth });
+  localStorage.setItem(PUSH_DE, E.yo.id);
+}
+async function activarPush() {
+  // el permiso se pide lo primero: el iPhone solo lo acepta justo al pulsar
+  if (await Notification.requestPermission() !== 'granted') {
+    aviso(Notification.permission === 'denied' ? 'Has bloqueado las notificaciones. Puedes permitirlas en los ajustes del móvil' : 'No se han activado', 4500);
+    return;
+  }
+  await suscribirPush();
+  aviso('Notificaciones activadas en este móvil');
+}
+async function desactivarPush() {
+  localStorage.removeItem(PUSH_DE);
+  if (!hayPush()) return;
+  const s = await suscripcionPush();
+  if (!s) return;
+  await rpc('push_desactivar', { p_punto: s.endpoint }).catch(() => {});
+  await s.unsubscribe();
+}
+// Al entrar: renueva las de esta cuenta y quita las que dejó otra cuenta en este móvil.
+async function repasarPush() {
+  if (!hayPush()) return;
+  const de = localStorage.getItem(PUSH_DE);
+  if (de && de !== E.yo.id) {
+    localStorage.removeItem(PUSH_DE);
+    const s = await suscripcionPush();
+    if (s) await s.unsubscribe();
+  } else if (de && E.clavePush && Notification.permission === 'granted') await suscribirPush();
+}
+// Tarjeta para activar o desactivar. En el catálogo (breve) solo sale si falta activarlas.
+async function pintarPush(breve) {
+  const donde = $('#push');
+  if (!donde) return;
+  const estado = await estadoPush();
+  if (!donde.isConnected) return;
+  if (estado === 'no' || (breve && (['activas', 'bloqueadas'].includes(estado) || localStorage.getItem(PUSH_NO)))) { donde.innerHTML = ''; return; }
+  const texto = {
+    instalar: 'Para recibirlas en el iPhone, primero instala Trukeka: en Safari, pulsa Compartir y luego «Añadir a pantalla de inicio». Ábrela desde ahí y actívalas.',
+    bloqueadas: 'Están bloqueadas. Permite las notificaciones de Trukeka en los ajustes del móvil o del navegador.',
+    activas: 'Activadas en este móvil. Te avisa cuando te escriben, te piden algo o hay novedades en tus préstamos.',
+    inactivas: 'Entérate al momento cuando te escriban, te pidan algo o haya novedades en tus préstamos.',
+  }[estado];
+  donde.innerHTML = `<div class="tarjeta"><b>Notificaciones en el móvil</b><p class="ayuda">${texto}</p>
+    ${estado === 'instalar' && !breve || estado === 'bloqueadas' ? '' : `<div class="botones">
+      ${estado === 'inactivas' ? '<button class="boton" data-p="si">Activar</button>' : ''}
+      ${estado === 'activas' ? '<button class="boton discreto" data-p="quitar">Desactivar</button>' : ''}
+      ${breve ? '<button class="boton discreto" data-p="no">Ahora no</button>' : ''}</div>`}</div>`;
+  $$('[data-p]', donde).forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try {
+      if (b.dataset.p === 'si') await activarPush();
+      else if (b.dataset.p === 'quitar') { await desactivarPush(); aviso('Notificaciones desactivadas en este móvil'); }
+      else localStorage.setItem(PUSH_NO, '1');
+    } catch (e) { fallo(e); }
+    pintarPush(breve);
+  });
+}
+// Al abrir una conversación se quita su notificación de la pantalla del móvil
+async function quitarNotificacion(etiqueta) {
+  const reg = 'serviceWorker' in navigator && await navigator.serviceWorker.getRegistration();
+  if (reg && reg.getNotifications) (await reg.getNotifications({ tag: etiqueta })).forEach(n => n.close());
+}
+// Al pulsar una notificación con la app abierta, sw.js dice a qué pantalla ir
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', e => {
+    const ir = e.data && e.data.ir;
+    if (typeof ir !== 'string' || !ir.startsWith('#/')) return;
+    if (location.hash === ir) { if (E.yo) enrutar(); } else location.hash = ir;
+  });
+}
+
 /* ---------- arranque ---------- */
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); E.instalar = e; });
 if ('serviceWorker' in navigator) {
@@ -141,11 +244,15 @@ async function iniciar() {
     return pantallaEntrar();
   }
   try {
-    E.yo = await q(sb.from('perfiles').select('*').eq('id', session.user.id).single());
+    [E.yo, E.clavePush] = await Promise.all([
+      q(sb.from('perfiles').select('*').eq('id', session.user.id).single()),
+      q(sb.from('ajustes').select('*').single()).then(a => a.clave_push || null, () => null),
+    ]);
   } catch (e) {
     fallo(e); return pantallaEntrar();
   }
   rpc('estoy_aqui').catch(() => {});
+  repasarPush().catch(e => console.warn(e));
   $('#cabecera').hidden = false; $('#barra').hidden = false;
   pintarCreditos();
   pintarFranja();
@@ -359,7 +466,9 @@ async function pantallaCatalogo() {
       <select id="f-pz"><option value="">Piezas</option><option value="0-499">Menos de 500</option><option value="500-1000">500 a 1000</option><option value="1001-99999">Más de 1000</option></select>
       <select id="f-fav"><option value="">Todos</option><option value="fav">Mis favoritos</option></select>
     </div>
+    <div id="push"></div>
     <div id="lista" class="rejilla"><p class="vacio">Cargando…</p></div>`;
+  pintarPush(true).catch(() => {});
   $('#f-cat').value = filtros.categoria; $('#f-est').value = filtros.estado;
   $('#f-op').value = filtros.operacion; $('#f-pz').value = filtros.piezas; $('#f-fav').value = filtros.fav || '';
   const cambia = () => {
@@ -1148,6 +1257,7 @@ async function pantallaChat(id) {
   msgs.forEach(m => pintarMensaje(m, false));
   window.scrollTo(0, document.body.scrollHeight);
   rpc('marcar_leidos', { p_conv: id }).then(refrescarGlobos).catch(() => {});
+  quitarNotificacion('chat-' + id).catch(() => {});
   $$('[data-acc]').forEach(b => b.onclick = async () => {
     await accionOperacion(b.dataset.acc, op.id, false, op);
     if (ruta()[0] === 'chat') pantallaChat(id);
@@ -1180,9 +1290,10 @@ function pintarMensaje(m, desplazar) {
 /* ---------- avisos ---------- */
 async function pantallaAvisos() {
   const avisos = await q(sb.from('avisos').select('*').eq('usuario', E.yo.id).order('creado', { ascending: false }).limit(100));
-  vista.innerHTML = `<h1>Avisos</h1>` + (avisos.length ? `<ul class="lista">${avisos.map(a => `
+  vista.innerHTML = `<h1>Avisos</h1><div id="push"></div>` + (avisos.length ? `<ul class="lista">${avisos.map(a => `
     <li><a class="aviso ${a.leido ? '' : 'nuevo'}" href="${esc(a.enlace || '#/avisos')}">${esc(a.texto)}<br><small class="tenue">${fechaHora(a.creado)}</small></a></li>`).join('')}</ul>`
     : `<p class="vacio">Sin avisos todavía.</p>`);
+  pintarPush().catch(() => {});
   if (avisos.some(a => !a.leido)) {
     await q(sb.from('avisos').update({ leido: true }).eq('usuario', E.yo.id).eq('leido', false));
     refrescarGlobos();
@@ -1261,8 +1372,6 @@ async function pantallaCuenta() {
     suspendida() ? rpc('mi_reclamacion', { p_articulo: null }).catch(() => null) : null,
   ]);
   const y = E.yo, libres = y.creditos - y.retenidos;
-  const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  const instalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   vista.innerHTML = `
     <h1>${esc(y.nombre)}</h1>
     ${suspendida() ? `<div class="tarjeta"><b>Tu cuenta está ${hastaSuspension()}.</b>
@@ -1277,9 +1386,10 @@ async function pantallaCuenta() {
       <div class="crece"><div class="cifra">${y.retenidos}</div><small>retenidos como fianza</small></div>
       <small>Movimientos ›</small>
     </a>
-    ${instalada ? '' : `<div class="tarjeta"><b>Instala Trukeka en el móvil</b>
+    ${instalada() ? '' : `<div class="tarjeta"><b>Instala Trukeka en el móvil</b>
       <p class="ayuda">${esIOS ? 'En Safari, pulsa Compartir y luego «Añadir a pantalla de inicio».' : 'Se abrirá como una app, sin barra del navegador.'}</p>
       ${E.instalar ? '<button class="boton" id="b-instalar">Instalar</button>' : ''}</div>`}
+    <div id="push"></div>
     <h2>Invitar a un vecino</h2>
     ${ajustes.invitacion_obligatoria ? '<p class="ayuda">Durante la prueba solo se entra con un código. Cada código sirve una vez y dura 24 horas.</p>' : ''}
     <ul class="lista">${invs.filter(i => i.usado_por || !i.caduca || new Date(i.caduca) > new Date() || new Date(i.caduca) > new Date(Date.now() - 7 * 864e5)).map(i => {
@@ -1311,6 +1421,7 @@ async function pantallaCuenta() {
     ${esAdmin ? '<h2>Administración</h2><ul class="lista"><li><a href="admin/">Panel de administración</a></li></ul>' : ''}
     <div class="botones"><button class="boton peligro ancho" id="b-borrar">Borrar mi cuenta</button></div>
     <p class="ayuda" style="text-align:center">Trukeka ${VERSION} · la app solo pone en contacto a los vecinos; atendemos denuncias.</p>`;
+  pintarPush().catch(() => {});
   const brc = $('#b-reclamar');
   if (brc) brc.onclick = () => dialogoReclamar(null);
   $('#b-inv').onclick = async () => { try { await rpc('crear_invitacion'); pantallaCuenta(); } catch (e) { fallo(e); } };
@@ -1336,7 +1447,7 @@ async function pantallaCuenta() {
     const { error } = await sb.auth.updateUser({ password: ev.target.clave.value });
     if (error) fallo(error); else { aviso('Contraseña cambiada'); ev.target.reset(); }
   };
-  $('#b-salir').onclick = async () => { await sb.auth.signOut(); location.hash = ''; };
+  $('#b-salir').onclick = async () => { await desactivarPush().catch(() => {}); await sb.auth.signOut(); location.hash = ''; };
   $('#b-borrar').onclick = () => borrarCuenta();
 }
 
@@ -1351,6 +1462,7 @@ async function borrarCuenta() {
     const { data: fotos } = await sb.storage.from('fotos').list(E.yo.id, { limit: 1000 });
     if (fotos && fotos.length) await sb.storage.from('fotos').remove(fotos.map(f => `${E.yo.id}/${f.name}`));
     await rpc('borrar_cuenta', { p_comprobar: false });
+    await desactivarPush().catch(() => {});
     await sb.auth.signOut().catch(() => {});
     vista.innerHTML = `<div class="entrar"><div class="logo">Trukeka</div><div class="tarjeta"><p>Tu cuenta y todos tus datos se han borrado. Gracias por haber participado.</p></div><button class="boton ancho" id="b-fin">Salir</button></div>`;
     $('#b-fin').onclick = () => { location.hash = ''; location.reload(); };
