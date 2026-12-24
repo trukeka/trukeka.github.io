@@ -11,7 +11,8 @@
   marca la última actividad (borrado por inactividad a los 2 años). Sin código en línea
   (onclick) para la política de seguridad de contenido.
   v0.14: el alta pide primero el código y, si vale, el resto de datos. Quien no tiene
-  código puede dejar su email para un único aviso cuando se abra el registro.
+  código puede dejar su email para un único aviso cuando se abra el registro; lo confirma
+  con un código que le llega por correo.
 */
 'use strict';
 
@@ -372,6 +373,13 @@ function altaDatos(codigo) {
   };
 }
 
+// La base de datos comprueba los límites y da un vale; con él, la función lista-avisos envía el código
+async function enviarCodigoAviso(email) {
+  const vale = await rpc('apuntarme_aviso', { p_email: email, p_consentimiento: CONSENTIMIENTO_AVISO });
+  const { error } = await sb.functions.invoke('lista-avisos', { body: { vale } });
+  if (error) { console.error(error); throw new Error('No hemos podido enviar el correo. Prueba más tarde'); }
+}
+
 // Sin código: deja su email para un único aviso cuando se abra el registro. Si cambia el
 // texto de la casilla, sube CONSENTIMIENTO_AVISO y anótalo en el registro de actividades.
 function altaSinCodigo() {
@@ -384,7 +392,7 @@ function altaSinCodigo() {
         <span>Tengo 18 años o más y quiero que Trukeka guarde mi email para avisarme de la apertura del registro.</span></label>
       <p class="ayuda"><b>Responsable:</b> Jose Luis Rivas. <b>Para qué:</b> solo ese aviso, sin publicidad. <b>Base legal:</b> tu consentimiento. <b>Hasta cuándo:</b> se borra después de avisarte y, como mucho, a los 12 meses. <b>Tus derechos:</b> puedes quitarte cuando quieras con el botón de abajo. Más en la <a href="legal/privacidad.html#lista" target="_blank" rel="noopener">política de privacidad</a>.</p>
       <p class="error" role="alert" hidden></p>
-      <div class="botones"><button class="boton ancho">Avisadme</button></div>
+      <div class="botones"><button class="boton ancho">Enviarme un código para confirmar</button></div>
       <div class="botones">
         <button type="button" class="boton discreto peque" id="b-con-codigo">Ya tengo código</button>
         <button type="button" class="boton discreto peque" id="b-quitar">Quitar mi email de la lista</button>
@@ -395,12 +403,42 @@ function altaSinCodigo() {
     $('#alta').innerHTML = `<div class="tarjeta" role="status"><p>${texto}</p></div><button class="boton secundario ancho" id="b-con-codigo">Volver</button>`;
     $('#b-con-codigo').onclick = () => altaCodigo();
   };
+  // Segundo paso: escribir el código que ha llegado al correo
+  const confirmar = email => {
+    $('#alta').innerHTML = `
+      <form id="f-confirmar">
+        <h2>Confirma tu email</h2>
+        <p>Te hemos enviado un código de 6 cifras a <b>${esc(email)}</b>. Puede tardar un minuto; mira también en spam.</p>
+        <label for="a-confirmar">Código del correo</label>
+        <input type="text" id="a-confirmar" name="codigo" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" title="6 cifras" required>
+        <p class="ayuda">Vale 30 minutos. Hasta que lo confirmes no estás en la lista.</p>
+        <p class="error" role="alert" hidden></p>
+        <div class="botones"><button class="boton ancho">Confirmar</button></div>
+        <div class="botones">
+          <button type="button" class="boton discreto peque" id="b-reenviar">Enviar otro código</button>
+          <button type="button" class="boton discreto peque" id="b-cambiar">Cambiar email</button>
+        </div>
+      </form>`;
+    const fc = $('#f-confirmar');
+    fc.codigo.focus();
+    fc.onsubmit = ev => {
+      ev.preventDefault();
+      enviar(fc, async () => {
+        const problema = await rpc('confirmar_aviso', { p_email: email, p_codigo: fc.codigo.value.trim() });
+        if (problema) throw new Error(problema);
+        hecho('Email confirmado. Te escribiremos cuando se abra el registro. Si cambias de idea, vuelve a «No tengo código» y quita tu email de la lista.');
+      });
+    };
+    $('#b-reenviar').onclick = () => enviar(fc, async () => { await enviarCodigoAviso(email); fc.codigo.value = ''; aviso('Te hemos enviado otro código'); });
+    $('#b-cambiar').onclick = altaSinCodigo;
+  };
   $('#b-con-codigo').onclick = () => altaCodigo();
   f.onsubmit = ev => {
     ev.preventDefault();
     enviar(f, async () => {
-      await rpc('apuntarme_aviso', { p_email: f.email.value.trim(), p_consentimiento: CONSENTIMIENTO_AVISO });
-      hecho('Apuntado. Te escribiremos cuando se abra el registro. Si cambias de idea, vuelve a «No tengo código» y quita tu email de la lista.');
+      const email = f.email.value.trim();
+      await enviarCodigoAviso(email);
+      confirmar(email);
     });
   };
   $('#b-quitar').onclick = () => {

@@ -528,13 +528,13 @@ async function pantallaPrestamos() {
 }
 
 /* ---------- invitaciones ---------- */
-const TANDA = 400; // Gmail deja unos 500 destinatarios al día; se deja margen
+const TANDA = 390; // Gmail deja unos 500 destinatarios al día y los códigos de confirmación gastan hasta 100
 const TEXTO_AVISO = `Hola:
 
 Pediste que te avisáramos cuando se abriera Trukeka, la app para prestarnos puzzles y libros entre vecinos. Ya puedes crear tu cuenta sin invitación:
 ${APP}
 
-Este es el único correo de la lista de avisos: después de enviarlo borramos tu email de ella. Si no lo pediste tú o tienes alguna duda sobre tus datos, escribe a ${CONTACTO}.
+Este es el único correo de la lista de avisos: después de enviarlo borramos tu email de ella. Si tienes alguna duda sobre tus datos, escribe a ${CONTACTO}.
 
 Jose Luis Rivas, Trukeka
 Privacidad: ${APP}legal/privacidad.html`;
@@ -558,7 +558,7 @@ async function pantallaInvitaciones() {
     <ul class="lista">${invs.filter(i => i.usado_por).map(i => `<li><b>${esc(i.usado_por)}</b> entró con <span class="codigo">${esc(i.codigo)}</span>
       <br><small class="tenue">código de ${esc(i.creado_por || '—')} · ${fecha(i.usado_en)}</small></li>`).join('')}</ul>
     <h2>Lista de avisos (${lista.length})</h2>
-    <p class="ayuda">Personas sin código que han pedido un único aviso cuando se abra el registro. No uses estos emails para nada más.</p>
+    <p class="ayuda">Personas sin código que han confirmado su email y han pedido un único aviso cuando se abra el registro. No uses estos emails para nada más.</p>
     ${lista.length ? `<ol class="ayuda">
       <li>Quita arriba la casilla del código, para que ya puedan entrar.</li>
       <li>En Gmail, pega los emails en <b>CCO</b> (nunca en Para ni en CC, para que no se vean entre ellos) y pega el texto.</li>
