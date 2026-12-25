@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.21 · 2026-12-25
+  Trukeka · app.js · v0.22 · 2026-12-25
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -22,13 +22,27 @@
   (necesita supabase/migracion-v0.08.sql y la función «lista-avisos»).
   v0.19 y v0.20: al escribir el email y al pedir el código se avisa de mirar en spam.
   v0.21: la lista de quien no tiene código se llama «lista de espera» (en el código, lista de avisos).
+  v0.22: el enlace de «He olvidado la contraseña» abre siempre la pantalla de contraseña
+  nueva, también con la sesión iniciada o la app abierta, y avisa si está usado o caducado.
 */
 'use strict';
 
-const VERSION = 'v0.21';
+const VERSION = 'v0.22';
 const NORMAS = 'v4 2026-12-25'; // versión de normas y privacidad que se acepta en el alta
 const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de espera para entrar
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
+// Enlace del correo de recuperación: Supabase vuelve con #access_token=…&type=recovery o, si
+// está usado o caducado, con #error=…. Se mira antes de crear el cliente, que borra el #.
+const VUELTA_CORREO = /[#&](access_token|error|error_code|error_description)=/;
+const enlaceClave = (() => {
+  if (!VUELTA_CORREO.test(location.hash)) return false;
+  // Los correos anteriores a v0.22 vuelven con «#/nueva-clave#access_token=…»
+  const datos = location.hash.replace(/^#\/nueva-clave[#&]/, '#');
+  const p = new URLSearchParams(datos.slice(1));
+  const valido = !!p.get('access_token');
+  history.replaceState(null, '', valido ? datos : '#/enlace-caducado');
+  return valido && p.get('type') === 'recovery';
+})();
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
@@ -64,6 +78,8 @@ function traducir(m) {
   if (/Invalid login credentials/i.test(m)) return 'Email o contraseña incorrectos';
   if (/User already registered/i.test(m)) return 'No se ha podido crear la cuenta con ese email. Si ya tienes una, entra o recupera la contraseña';
   if (/Password should be at least/i.test(m)) return 'La contraseña debe tener al menos 8 caracteres';
+  if (/Password should contain/i.test(m)) return 'La contraseña debe llevar letras y números';
+  if (/should be different from the old/i.test(m)) return 'Esa ya es tu contraseña. Escribe una distinta';
   if (/Email not confirmed/i.test(m)) return 'Falta confirmar el email (revisa tu correo)';
   if (/Failed to fetch|NetworkError/i.test(m)) return 'Sin conexión. Prueba de nuevo en un momento';
   if (/banned/i.test(m)) return 'Tu cuenta está suspendida.' + (CONTACTO ? ` Para conocer el motivo o recurrir, escribe a ${CONTACTO}` : '');
@@ -237,17 +253,23 @@ if ('serviceWorker' in navigator) {
 sb.auth.onAuthStateChange((evento, sesion) => {
   const antes = E.sesion?.user?.id;
   E.sesion = sesion;
-  if (evento === 'PASSWORD_RECOVERY') { location.hash = '#/nueva-clave'; return; }
   if ((sesion?.user?.id || null) !== (antes || null)) setTimeout(iniciar, 0);
 });
 
+let claveSinAbrir = enlaceClave;
 async function iniciar() {
+  if (claveSinAbrir) {
+    // Si el enlace falla puede seguir abierta otra sesión: no se debe cambiar su contraseña
+    const { error } = await sb.auth.initialize();
+    if (claveSinAbrir) history.replaceState(null, '', error ? '#/enlace-caducado' : '#/nueva-clave');
+    claveSinAbrir = false;
+  }
   const { data: { session } } = await sb.auth.getSession();
   E.sesion = session;
   if (!session) {
     E.yo = null; pararTiempoReal();
     $('#cabecera').hidden = true; $('#barra').hidden = true;
-    if (location.hash === '#/nueva-clave') return pantallaNuevaClave();
+    if (['#/nueva-clave', '#/enlace-caducado'].includes(location.hash)) return pantallaEnlaceCaducado();
     return pantallaEntrar();
   }
   try {
@@ -346,7 +368,11 @@ function ponerGlobo(sel, n) {
 
 /* ---------- enrutado ---------- */
 function ruta() { return (location.hash.replace(/^#\/?/, '') || 'catalogo').split('/'); }
-window.addEventListener('hashchange', () => { if (E.yo) enrutar(); else if (location.hash === '#/nueva-clave') pantallaNuevaClave(); });
+window.addEventListener('hashchange', () => {
+  // Con la app ya abierta, el enlace del correo solo cambia el #: se recarga para leerlo
+  if (!claveSinAbrir && VUELTA_CORREO.test(location.hash)) return location.reload();
+  if (E.yo) enrutar();
+});
 
 function enrutar() {
   const [r, id] = ruta();
@@ -358,6 +384,7 @@ function enrutar() {
     editar: () => pantallaPublicar(id), prestamos: pantallaPrestamos, bandeja: pantallaBandeja,
     chat: () => pantallaChat(id), avisos: pantallaAvisos, perfil: () => pantallaPerfil(id),
     cuenta: pantallaCuenta, creditos: pantallaCreditos, 'nueva-clave': pantallaNuevaClave,
+    'enlace-caducado': pantallaEnlaceCaducado,
   };
   (pantallas[r] || pantallaCatalogo)().catch(fallo);
 }
@@ -397,9 +424,14 @@ function pantallaEntrar(modo = 'entrar') {
     ev.preventDefault();
     const email = fe.email.value.trim();
     if (!email) { aviso('Escribe tu email arriba y vuelve a pulsar'); return; }
-    const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname + '#/nueva-clave' });
-    if (error) fallo(error); else aviso('Si el email existe, te llegará un enlace para cambiar la contraseña', 5000);
+    try { await pedirEnlaceClave(email); } catch (e) { fallo(e); }
   };
+}
+// La dirección de vuelta va sin #, porque ahí pone Supabase los datos de la sesión
+async function pedirEnlaceClave(email) {
+  const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: location.origin + location.pathname });
+  if (error) throw error;
+  aviso('Si el email existe, te llegará un enlace para cambiar la contraseña. Mira también en spam', 5000);
 }
 
 // Alta en dos pasos: primero el código y, si vale, los datos. Aquí solo se comprueba para
@@ -572,16 +604,43 @@ async function pantallaNuevaClave() {
   <div class="entrar">
     <div class="logo">Trukeka</div>
     <form id="f-clave">
+      <p class="tenue">Escribe la contraseña nueva para ${esc(E.sesion.user.email)}.</p>
       <label>Nueva contraseña</label><input type="password" name="clave" minlength="8" autocomplete="new-password" required>
+      <p class="error" hidden></p>
       <div class="botones"><button class="boton ancho">Guardar</button></div>
     </form>
   </div>`;
-  $('#f-clave').onsubmit = async ev => {
+  const f = $('#f-clave');
+  f.onsubmit = ev => {
     ev.preventDefault();
-    const { error } = await sb.auth.updateUser({ password: ev.target.clave.value });
-    if (error) return fallo(error);
-    aviso('Contraseña cambiada');
-    location.hash = '#/catalogo'; iniciar();
+    enviar(f, async () => {
+      const { error } = await sb.auth.updateUser({ password: f.clave.value });
+      if (error) throw error;
+      aviso('Contraseña cambiada');
+      location.hash = '#/catalogo';
+    });
+  };
+}
+
+async function pantallaEnlaceCaducado() {
+  vista.innerHTML = `
+  <div class="entrar">
+    <div class="logo">Trukeka</div>
+    <form id="f-otro">
+      <p><b>Este enlace ya no sirve</b></p>
+      <p class="tenue">Cada enlace vale para una sola vez y caduca al rato. Tu contraseña sigue igual. Pide otro y abre el último correo que te llegue.</p>
+      <label>Email</label><input type="email" name="email" autocomplete="email" value="${esc(E.sesion?.user?.email || '')}" required>
+      <p class="error" hidden></p>
+      <div class="botones"><button class="boton ancho">Enviarme otro enlace</button></div>
+      <p class="ayuda"><a href="#" id="b-volver">Volver a Trukeka</a></p>
+    </form>
+  </div>`;
+  const f = $('#f-otro');
+  f.onsubmit = ev => { ev.preventDefault(); enviar(f, () => pedirEnlaceClave(f.email.value.trim())); };
+  $('#b-volver').onclick = ev => {
+    ev.preventDefault();
+    if (E.yo) { location.hash = '#/catalogo'; return; }
+    history.replaceState(null, '', location.pathname); pantallaEntrar();
   };
 }
 
