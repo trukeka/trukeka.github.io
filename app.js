@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.23 · 2026-12-25
+  Trukeka · app.js · v0.24 · 2026-12-25
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -25,10 +25,12 @@
   v0.22: el enlace de «He olvidado la contraseña» abre siempre la pantalla de contraseña
   nueva, también con la sesión iniciada o la app abierta, y avisa si está usado o caducado.
   v0.23: ojo para ver la contraseña en todos los campos de contraseña.
+  v0.24: con el enlace de recuperación no se puede usar la app (ni se ve el menú) hasta
+  guardar la contraseña nueva; cancelar cierra la sesión.
 */
 'use strict';
 
-const VERSION = 'v0.23';
+const VERSION = 'v0.24';
 const NORMAS = 'v4 2026-12-25'; // versión de normas y privacidad que se acepta en el alta
 const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de espera para entrar
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
@@ -273,20 +275,31 @@ sb.auth.onAuthStateChange((evento, sesion) => {
 });
 
 let claveSinAbrir = enlaceClave;
+// Cuenta que ha entrado con el enlace del correo y aún no ha guardado la contraseña nueva.
+// Se guarda en el móvil para que cerrar y volver a abrir la app no se salte el paso.
+const CLAVE_PENDIENTE = 'trukeka-clave-pendiente';
 async function iniciar() {
+  const { data: { session } } = await sb.auth.getSession();
   if (claveSinAbrir) {
     // Si el enlace falla puede seguir abierta otra sesión: no se debe cambiar su contraseña
     const { error } = await sb.auth.initialize();
-    if (claveSinAbrir) history.replaceState(null, '', error ? '#/enlace-caducado' : '#/nueva-clave');
-    claveSinAbrir = false;
+    if (claveSinAbrir) {
+      claveSinAbrir = false;
+      if (error || !session) history.replaceState(null, '', '#/enlace-caducado');
+      else localStorage.setItem(CLAVE_PENDIENTE, session.user.id);
+    }
   }
-  const { data: { session } } = await sb.auth.getSession();
   E.sesion = session;
   if (!session) {
     E.yo = null; pararTiempoReal();
     $('#cabecera').hidden = true; $('#barra').hidden = true;
     if (['#/nueva-clave', '#/enlace-caducado'].includes(location.hash)) return pantallaEnlaceCaducado();
     return pantallaEntrar();
+  }
+  if (localStorage.getItem(CLAVE_PENDIENTE) === session.user.id) {
+    E.yo = null; pararTiempoReal();
+    $('#cabecera').hidden = true; $('#barra').hidden = true; $('#franja').hidden = true;
+    return pantallaNuevaClave();
   }
   try {
     [E.yo, E.clavePush] = await Promise.all([
@@ -399,7 +412,7 @@ function enrutar() {
     catalogo: pantallaCatalogo, articulo: () => pantallaArticulo(id), publicar: () => pantallaPublicar(null),
     editar: () => pantallaPublicar(id), prestamos: pantallaPrestamos, bandeja: pantallaBandeja,
     chat: () => pantallaChat(id), avisos: pantallaAvisos, perfil: () => pantallaPerfil(id),
-    cuenta: pantallaCuenta, creditos: pantallaCreditos, 'nueva-clave': pantallaNuevaClave,
+    cuenta: pantallaCuenta, creditos: pantallaCreditos,
     'enlace-caducado': pantallaEnlaceCaducado,
   };
   (pantallas[r] || pantallaCatalogo)().catch(fallo);
@@ -432,6 +445,7 @@ function pantallaEntrar(modo = 'entrar') {
     ev.preventDefault();
     const err = $('.error', fe), btn = $('.boton', fe);
     err.hidden = true; btn.disabled = true;
+    localStorage.removeItem(CLAVE_PENDIENTE);
     const { error } = await sb.auth.signInWithPassword({ email: fe.email.value.trim(), password: fe.clave.value });
     btn.disabled = false;
     if (error) { err.textContent = traducir(error.message); err.hidden = false; }
@@ -615,25 +629,35 @@ function altaSinCodigo() {
   };
 }
 
-async function pantallaNuevaClave() {
+function pantallaNuevaClave() {
+  const { email, user_metadata: datos } = E.sesion.user;
   vista.innerHTML = `
   <div class="entrar">
     <div class="logo">Trukeka</div>
     <form id="f-clave">
-      <p class="tenue">Escribe la contraseña nueva para ${esc(E.sesion.user.email)}.</p>
+      <p class="tenue">Escribe la contraseña nueva de la cuenta ${datos?.nombre ? `<b>${esc(datos.nombre)}</b> (${esc(email)})` : esc(email)}.</p>
       <label>Nueva contraseña</label>${campoClave('minlength="8" autocomplete="new-password"')}
       <p class="error" hidden></p>
       <div class="botones"><button class="boton ancho">Guardar</button></div>
+      <div class="botones"><button type="button" class="boton discreto ancho" id="b-cancelar">Cancelar y salir</button></div>
     </form>
   </div>`;
   const f = $('#f-clave');
+  $('#b-cancelar').onclick = async () => {
+    // Solo en este móvil. La marca se quita al final: sin sesión ya no hace nada
+    const { error } = await sb.auth.signOut({ scope: 'local' });
+    if (error) return fallo(error);
+    localStorage.removeItem(CLAVE_PENDIENTE);
+    history.replaceState(null, '', location.pathname); iniciar();
+  };
   f.onsubmit = ev => {
     ev.preventDefault();
     enviar(f, async () => {
       const { error } = await sb.auth.updateUser({ password: f.clave.value });
       if (error) throw error;
+      localStorage.removeItem(CLAVE_PENDIENTE);
       aviso('Contraseña cambiada');
-      location.hash = '#/catalogo';
+      history.replaceState(null, '', '#/catalogo'); iniciar();
     });
   };
 }
