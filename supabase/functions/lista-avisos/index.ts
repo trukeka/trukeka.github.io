@@ -1,9 +1,10 @@
 /*
-  Trukeka · supabase/functions/lista-avisos/index.ts · v0.01 · 2026-12-24
+  Trukeka · supabase/functions/lista-avisos/index.ts · v0.02 · 2026-12-25
   Explicación: envía por correo el código para confirmar el email de la lista de avisos.
   Solo recibe un vale de un solo uso que da la base de datos (apuntarme_aviso) después de
   aplicar los límites: con él la base entrega el email y el código. Así nadie puede usarla
   para escribir a quien quiera ni cambiar el texto del correo.
+  El texto del correo es de Jose. El código no va en el asunto, para que no parezca spam.
   Secretos (Supabase > Edge Functions > Secrets):
     CORREO_USUARIO: la cuenta de Gmail que envía.
     CORREO_CLAVE: contraseña de aplicación de Google (16 letras), nunca la de la cuenta.
@@ -57,14 +58,17 @@ Deno.serve(async (req: Request) => {
     await correo.sendMail({
       from: { name: 'Trukeka', address: usuario },
       to: { name: '', address: envio.email },
-      subject: `${envio.codigo} es tu código de Trukeka`,
+      subject: 'Tu código para la lista de espera de Trukeka',
       text: `Hola:
 
-Tu código para apuntarte a la lista de avisos de Trukeka es: ${envio.codigo}
+Tu código para apuntarte a la lista de espera de Trukeka es: ${envio.codigo}
 
-Escríbelo en la pantalla donde lo pediste. Vale 30 minutos.
+Escríbelo en la pantalla donde lo pediste. Es válido durante 30 minutos.
 
-Si no lo has pedido tú, no hagas nada: sin el código no te apuntamos, y tu email se borra en un día.
+Si no lo has pedido tú, no hagas nada, el email se borra en un día.
+
+Un saludo.
+Jose.
 
 Trukeka, préstamo de puzzles y libros entre vecinos
 Privacidad: ${ORIGEN}/legal/privacidad.html#lista`,

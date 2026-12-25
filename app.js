@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.18 · 2026-12-25
+  Trukeka · app.js · v0.19 · 2026-12-25
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -20,10 +20,11 @@
   código puede dejar su email para un único aviso cuando se abra el registro; lo confirma
   con un código que le llega por correo
   (necesita supabase/migracion-v0.08.sql y la función «lista-avisos»).
+  v0.19: la pantalla del código avisa mejor de que el correo puede caer en spam.
 */
 'use strict';
 
-const VERSION = 'v0.18';
+const VERSION = 'v0.19';
 const NORMAS = 'v4 2026-12-25'; // versión de normas y privacidad que se acepta en el alta
 const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de avisos
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
@@ -521,7 +522,8 @@ function altaSinCodigo() {
     $('#alta').innerHTML = `
       <form id="f-confirmar">
         <h2>Confirma tu email</h2>
-        <p>Te hemos enviado un código de 6 cifras a <b>${esc(email)}</b>. Puede tardar un minuto; mira también en spam.</p>
+        <p>Te hemos enviado un código de 6 cifras a <b>${esc(email)}</b>.</p>
+        <p class="tarjeta"><b>¿No lo ves? Mira en spam o correo no deseado.</b> En Hotmail y Outlook suele llegar ahí. Si está en spam, márcalo como «No es spam» para que también te llegue el aviso de apertura.</p>
         <label for="a-confirmar">Código del correo</label>
         <input type="text" id="a-confirmar" name="codigo" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" title="6 cifras" required>
         <p class="ayuda">Vale 30 minutos. Hasta que lo confirmes no estás en la lista.</p>
