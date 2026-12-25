@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.19 · 2026-12-25
+  Trukeka · app.js · v0.20 · 2026-12-25
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -20,11 +20,11 @@
   código puede dejar su email para un único aviso cuando se abra el registro; lo confirma
   con un código que le llega por correo
   (necesita supabase/migracion-v0.08.sql y la función «lista-avisos»).
-  v0.19: la pantalla del código avisa mejor de que el correo puede caer en spam.
+  v0.19 y v0.20: al escribir el email y al pedir el código se avisa de mirar en spam.
 */
 'use strict';
 
-const VERSION = 'v0.19';
+const VERSION = 'v0.20';
 const NORMAS = 'v4 2026-12-25'; // versión de normas y privacidad que se acepta en el alta
 const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de avisos
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
@@ -502,6 +502,7 @@ function altaSinCodigo() {
       <h2>¿Te avisamos cuando se abra?</h2>
       <p>Trukeka está en pruebas y ahora solo se entra con invitación. Déjanos tu email y te escribiremos una sola vez, cuando cualquiera pueda crear su cuenta.</p>
       <label for="a-aviso">Email</label><input type="email" id="a-aviso" name="email" maxlength="254" autocomplete="email" required>
+      <p class="ayuda">Te enviaremos un código para confirmarlo. Si no te llega, revisa el spam por si acaso.</p>
       <label class="casilla"><input type="checkbox" name="acepto" required>
         <span>Tengo 18 años o más y quiero que Trukeka guarde mi email para avisarme de la apertura del registro.</span></label>
       <p class="ayuda"><b>Responsable:</b> Jose Luis Rivas. <b>Para qué:</b> solo ese aviso, sin publicidad. <b>Base legal:</b> tu consentimiento. <b>Hasta cuándo:</b> se borra después de avisarte y, como mucho, a los 12 meses. <b>Tus derechos:</b> puedes quitarte cuando quieras con el botón de abajo. Más en la <a href="legal/privacidad.html#lista" target="_blank" rel="noopener">política de privacidad</a>.</p>
