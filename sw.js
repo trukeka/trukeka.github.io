@@ -1,10 +1,10 @@
 /*
-  Trukeka · sw.js · v0.17 · 2026-12-25
+  Trukeka · sw.js · v0.18 · 2026-12-25
   Explicación: service worker. Pide siempre primero la versión nueva a la web y, si no
   hay conexión o la web no responde, abre la copia guardada en el móvil.
   v0.14: muestra las notificaciones y, al pulsarlas, abre la pantalla que toca.
 */
-const CACHE = 'trukeka-v0.17';
+const CACHE = 'trukeka-v0.18';
 const ARCHIVOS = ['./', 'index.html', 'estilos.css', 'app.js', 'config.js', 'vendor/supabase.js',
   'manifest.webmanifest', 'iconos/icono-192.png', 'iconos/icono-512.png', 'iconos/icono-180.png', 'iconos/insignia-96.png'];
 
