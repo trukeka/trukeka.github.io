@@ -1,11 +1,12 @@
 /*
-  Trukeka · admin/admin.js · v0.02 · 2026-12-21
+  Trukeka · admin/admin.js · v0.03 · 2026-12-25
   Explicación: panel de administración. Entrada con email, contraseña y verificación en
   dos pasos (código de una app de autenticación; sesión propia, separada de la app) y pestañas: resumen, denuncias, usuarios, artículos, préstamos,
   invitaciones, créditos y registro. Todo pasa por funciones admin_* de Supabase, que
   comprueban en el servidor que la cuenta es administradora, que ha pasado la verificación
   en dos pasos (aal2) y anotan cada decisión. Al abrirse, borra las fotos de cuentas
   eliminadas por inactividad.
+  v0.03: lista de avisos (emails de quien espera a que se abra el registro) en Invitaciones.
 */
 'use strict';
 
@@ -62,7 +63,8 @@ const DECISION = { ocultar: 'Artículo ocultado', suspender: 'Cuenta suspendida'
 const TXT_MOV = { bienvenida: 'Bienvenida', fianza: 'Fianza retenida', liberacion: 'Fianza liberada', cobro: 'Cobro', pago: 'Pago', ajuste: 'Ajuste manual' };
 const ACCION = { ocultar: 'Ocultar artículo', mostrar: 'Mostrar artículo', suspender: 'Suspender', bloquear: 'Bloquear', levantar_suspension: 'Levantar suspensión',
   resolver_denuncia: 'Resolver denuncia', ver_chat: 'Leer conversación denunciada', ajustar_creditos: 'Ajustar créditos',
-  crear_invitaciones: 'Crear invitaciones', ajuste: 'Cambiar ajuste', borrado_inactividad: 'Cuenta borrada por inactividad' };
+  crear_invitaciones: 'Crear invitaciones', ajuste: 'Cambiar ajuste', borrado_inactividad: 'Cuenta borrada por inactividad',
+  borrar_avisos: 'Borrar de la lista de avisos' };
 
 // Hoja inferior con un formulario (misma idea que en la app)
 function hoja(html, alEnviar) {
@@ -526,8 +528,20 @@ async function pantallaPrestamos() {
 }
 
 /* ---------- invitaciones ---------- */
+const TANDA = 390; // Gmail deja unos 500 destinatarios al día y los códigos de confirmación gastan hasta 100
+const TEXTO_AVISO = `Hola:
+
+Pediste que te avisáramos cuando se abriera Trukeka, la app para prestarnos puzzles y libros entre vecinos. Ya puedes crear tu cuenta sin invitación:
+${APP}
+
+Este es el único correo de la lista de avisos: después de enviarlo borramos tu email de ella. Si tienes alguna duda sobre tus datos, escribe a ${CONTACTO}.
+
+Jose Luis Rivas, Trukeka
+Privacidad: ${APP}legal/privacidad.html`;
+
 async function pantallaInvitaciones() {
-  const [invs, r] = await Promise.all([rpc('admin_invitaciones'), rpc('admin_resumen')]);
+  const [invs, r, lista] = await Promise.all([rpc('admin_invitaciones'), rpc('admin_resumen'), rpc('admin_lista_avisos')]);
+  const tanda = lista.slice(0, TANDA).map(l => l.email);
   const libres = invs.filter(i => !i.usado_por);  // incluye caducados (se borran a los 30 días)
   vista.innerHTML = `
     <h1>Invitaciones</h1>
@@ -542,7 +556,31 @@ async function pantallaInvitaciones() {
       ${cad ? '' : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`; }).join('')}</ul>` : '<p class="tenue">No hay códigos libres.</p>'}
     <h2>Usadas (${invs.length - libres.length})</h2>
     <ul class="lista">${invs.filter(i => i.usado_por).map(i => `<li><b>${esc(i.usado_por)}</b> entró con <span class="codigo">${esc(i.codigo)}</span>
-      <br><small class="tenue">código de ${esc(i.creado_por || '—')} · ${fecha(i.usado_en)}</small></li>`).join('')}</ul>`;
+      <br><small class="tenue">código de ${esc(i.creado_por || '—')} · ${fecha(i.usado_en)}</small></li>`).join('')}</ul>
+    <h2>Lista de avisos (${lista.length})</h2>
+    <p class="ayuda">Personas sin código que han confirmado su email y han pedido un único aviso cuando se abra el registro. No uses estos emails para nada más.</p>
+    ${lista.length ? `<ol class="ayuda">
+      <li>Quita arriba la casilla del código, para que ya puedan entrar.</li>
+      <li>En Gmail, pega los emails en <b>CCO</b> (nunca en Para ni en CC, para que no se vean entre ellos) y pega el texto.</li>
+      <li>Cuando lo hayas enviado, bórralos de la lista.${lista.length > TANDA ? ` Van en tandas de ${TANDA} por el límite diario de Gmail; deja un día entre una y otra.` : ''}</li></ol>
+    <div class="botones">
+      <button class="boton secundario" id="b-emails">Copiar ${tanda.length} email${tanda.length === 1 ? '' : 's'}</button>
+      <button class="boton secundario" id="b-texto">Copiar texto</button>
+      <button class="boton peligro" id="b-avisados">Ya avisados: borrar ${tanda.length}</button>
+    </div>
+    <ul class="lista">${lista.map(l => `<li class="fila"><span class="crece">${esc(l.email)}<br><small class="tenue">${fechaHora(l.creado)} · ${esc(l.consentimiento)}</small></span>
+      <button class="boton discreto peque" data-quitar="${esc(l.email)}">Quitar</button></li>`).join('')}</ul>` : '<p class="tenue">No hay nadie apuntado.</p>'}`;
+  if (lista.length) {
+    const copiar = async (texto, dicho) => { try { await navigator.clipboard.writeText(texto); aviso(dicho); } catch (e) { fallo(e); } };
+    const borrar = async (emails, pregunta) => {
+      if (!confirm(pregunta)) return;
+      try { await rpc('admin_borrar_avisos', { p_emails: emails }); aviso('Borrado de la lista'); pantallaInvitaciones().catch(fallo); } catch (e) { fallo(e); }
+    };
+    $('#b-emails').onclick = () => copiar(tanda.join(', '), 'Emails copiados: pégalos en CCO');
+    $('#b-texto').onclick = () => copiar(TEXTO_AVISO, 'Texto copiado');
+    $('#b-avisados').onclick = () => borrar(tanda, `¿Ya has enviado el aviso? Se borrarán ${tanda.length} emails de la lista.`);
+    $$('[data-quitar]').forEach(b => b.onclick = () => borrar([b.dataset.quitar], `¿Quitar ${b.dataset.quitar} de la lista?`));
+  }
   $('#obligatoria').onchange = async e => {
     try { await rpc('admin_invitacion_obligatoria', { p_si: e.target.checked }); aviso(e.target.checked ? 'Ahora hace falta código' : 'Registro libre activado'); }
     catch (err) { fallo(err); e.target.checked = !e.target.checked; }
