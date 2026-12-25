@@ -1,5 +1,5 @@
 /*
-  Trukeka · admin/admin.js · v0.04 · 2026-12-25
+  Trukeka · admin/admin.js · v0.05 · 2026-12-25
   Explicación: panel de administración. Entrada con email, contraseña y verificación en
   dos pasos (código de una app de autenticación; sesión propia, separada de la app) y pestañas: resumen, denuncias, usuarios, artículos, préstamos,
   invitaciones, créditos y registro. Todo pasa por funciones admin_* de Supabase, que
@@ -7,6 +7,7 @@
   en dos pasos (aal2) y anotan cada decisión. Al abrirse, borra las fotos de cuentas
   eliminadas por inactividad.
   v0.03: lista de espera para entrar (emails de quien espera a que se abra el registro) en Invitaciones.
+  v0.05: botón «Ver» en la contraseña.
 */
 'use strict';
 
@@ -20,6 +21,20 @@ const vista = $('#vista');
 const APP = location.origin + location.pathname.replace(/admin\/?(index\.html)?$/, '');
 
 /* ---------- utilidades ---------- */
+// Campo de contraseña con botón para verla mientras se escribe
+function campoClave(atributos) {
+  return `<div class="campo-clave"><input type="password" name="clave" autocapitalize="none" autocorrect="off" spellcheck="false" ${atributos} required><button type="button" class="ver-clave" aria-label="Ver la contraseña">Ver</button></div>`;
+}
+function verClave(boton, ver) {
+  boton.previousElementSibling.type = ver ? 'text' : 'password';
+  boton.textContent = ver ? 'Ocultar' : 'Ver';
+  boton.setAttribute('aria-label', ver ? 'Ocultar la contraseña' : 'Ver la contraseña');
+}
+document.addEventListener('click', e => {
+  if (e.target.matches('.ver-clave')) verClave(e.target, e.target.previousElementSibling.type === 'password');
+});
+// Al enviar se vuelve a ocultar, para que el móvil la reconozca y ofrezca guardarla
+document.addEventListener('submit', e => $$('.ver-clave', e.target).forEach(b => verClave(b, false)), true);
 function esc(t) {
   return String(t ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
@@ -201,7 +216,7 @@ function pantallaEntrar(error = '') {
     <p class="tenue">Panel de administración</p>
     <form id="f-entrar">
       <label>Email</label><input type="email" name="email" autocomplete="username" required>
-      <label>Contraseña</label><input type="password" name="clave" autocomplete="current-password" required>
+      <label>Contraseña</label>${campoClave('autocomplete="current-password"')}
       <p class="error" ${error ? '' : 'hidden'}>${esc(error)}</p>
       <div class="botones"><button class="boton ancho">Entrar</button></div>
       <p class="ayuda">Esta sesión es independiente de la app: salir de aquí no te saca de la app, y al revés.</p>
@@ -209,7 +224,7 @@ function pantallaEntrar(error = '') {
   const f = $('#f-entrar');
   f.onsubmit = async ev => {
     ev.preventDefault();
-    const btn = $('button', f), err = $('.error', f);
+    const btn = $('.boton', f), err = $('.error', f);
     btn.disabled = true; err.hidden = true;
     const { error: e } = await sb.auth.signInWithPassword({ email: f.email.value.trim(), password: f.clave.value });
     btn.disabled = false;

@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.22 · 2026-12-25
+  Trukeka · app.js · v0.23 · 2026-12-25
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -24,10 +24,11 @@
   v0.21: la lista de quien no tiene código se llama «lista de espera» (en el código, lista de avisos).
   v0.22: el enlace de «He olvidado la contraseña» abre siempre la pantalla de contraseña
   nueva, también con la sesión iniciada o la app abierta, y avisa si está usado o caducado.
+  v0.23: botón «Ver» en todos los campos de contraseña.
 */
 'use strict';
 
-const VERSION = 'v0.22';
+const VERSION = 'v0.23';
 const NORMAS = 'v4 2026-12-25'; // versión de normas y privacidad que se acepta en el alta
 const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de espera para entrar
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
@@ -74,6 +75,20 @@ function fallo(e) {
   const m = (e && (e.message || e.error_description)) || 'Algo ha fallado';
   aviso(traducir(m), 4500);
 }
+// Campo de contraseña con botón para verla mientras se escribe
+function campoClave(atributos) {
+  return `<div class="campo-clave"><input type="password" name="clave" autocapitalize="none" autocorrect="off" spellcheck="false" ${atributos} required><button type="button" class="ver-clave" aria-label="Ver la contraseña">Ver</button></div>`;
+}
+function verClave(boton, ver) {
+  boton.previousElementSibling.type = ver ? 'text' : 'password';
+  boton.textContent = ver ? 'Ocultar' : 'Ver';
+  boton.setAttribute('aria-label', ver ? 'Ocultar la contraseña' : 'Ver la contraseña');
+}
+document.addEventListener('click', e => {
+  if (e.target.matches('.ver-clave')) verClave(e.target, e.target.previousElementSibling.type === 'password');
+});
+// Al enviar se vuelve a ocultar, para que el móvil la reconozca y ofrezca guardarla
+document.addEventListener('submit', e => $$('.ver-clave', e.target).forEach(b => verClave(b, false)), true);
 function traducir(m) {
   if (/Invalid login credentials/i.test(m)) return 'Email o contraseña incorrectos';
   if (/User already registered/i.test(m)) return 'No se ha podido crear la cuenta con ese email. Si ya tienes una, entra o recupera la contraseña';
@@ -401,7 +416,7 @@ function pantallaEntrar(modo = 'entrar') {
     </div>
     <form id="f-entrar" ${modo === 'entrar' ? '' : 'hidden'}>
       <label>Email</label><input type="email" name="email" autocomplete="email" required>
-      <label>Contraseña</label><input type="password" name="clave" autocomplete="current-password" required>
+      <label>Contraseña</label>${campoClave('autocomplete="current-password"')}
       <p class="error" hidden></p>
       <div class="botones"><button class="boton ancho">Entrar</button></div>
       <p class="ayuda"><a href="#" id="olvido">He olvidado la contraseña</a></p>
@@ -414,7 +429,7 @@ function pantallaEntrar(modo = 'entrar') {
   const fe = $('#f-entrar');
   fe.onsubmit = async ev => {
     ev.preventDefault();
-    const err = $('.error', fe), btn = $('button', fe);
+    const err = $('.error', fe), btn = $('.boton', fe);
     err.hidden = true; btn.disabled = true;
     const { error } = await sb.auth.signInWithPassword({ email: fe.email.value.trim(), password: fe.clave.value });
     btn.disabled = false;
@@ -485,7 +500,7 @@ function altaDatos(codigo) {
       <label for="a-pueblo">Pueblo</label><input type="text" id="a-pueblo" name="pueblo" maxlength="60" list="lista-pueblos" autocomplete="off" required>
       <datalist id="lista-pueblos"></datalist>
       <label for="a-email">Email</label><input type="email" id="a-email" name="email" autocomplete="email" required>
-      <label for="a-clave">Contraseña (mínimo 8 caracteres)</label><input type="password" id="a-clave" name="clave" minlength="8" autocomplete="new-password" required>
+      <label for="a-clave">Contraseña (mínimo 8 caracteres)</label>${campoClave('id="a-clave" minlength="8" autocomplete="new-password"')}
       ${codigo ? '' : `<label for="a-opcional">Código de invitación (opcional)</label><input type="text" id="a-opcional" name="codigo" maxlength="20" autocapitalize="characters" autocomplete="off">`}
       <label class="casilla"><input type="checkbox" name="acepto" required>
         <span>Tengo 18 años o más y acepto las <a href="legal/normas.html" target="_blank" rel="noopener">normas de uso</a> y la <a href="legal/privacidad.html" target="_blank" rel="noopener">política de privacidad</a>.</span></label>
@@ -605,7 +620,7 @@ async function pantallaNuevaClave() {
     <div class="logo">Trukeka</div>
     <form id="f-clave">
       <p class="tenue">Escribe la contraseña nueva para ${esc(E.sesion.user.email)}.</p>
-      <label>Nueva contraseña</label><input type="password" name="clave" minlength="8" autocomplete="new-password" required>
+      <label>Nueva contraseña</label>${campoClave('minlength="8" autocomplete="new-password"')}
       <p class="error" hidden></p>
       <div class="botones"><button class="boton ancho">Guardar</button></div>
     </form>
@@ -1602,7 +1617,7 @@ async function pantallaCuenta() {
       <div class="botones"><button class="boton secundario">Guardar datos</button></div>
     </form>
     <form id="f-clave2">
-      <label>Nueva contraseña</label><input type="password" name="clave" minlength="8" autocomplete="new-password" required>
+      <label>Nueva contraseña</label>${campoClave('minlength="8" autocomplete="new-password"')}
       <div class="botones"><button class="boton secundario">Cambiar contraseña</button></div>
     </form>
     <div class="botones"><button class="boton discreto ancho" id="b-salir">Cerrar sesión</button></div>
