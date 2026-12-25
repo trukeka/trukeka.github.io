@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.14 · 2026-12-24
+  Trukeka · app.js · v0.18 · 2026-12-25
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -10,14 +10,21 @@
   dueño, que puede reclamar. Invitaciones de 24 h. Email visible en Mi cuenta. La app
   marca la última actividad (borrado por inactividad a los 2 años). Sin código en línea
   (onclick) para la política de seguridad de contenido.
-  v0.14: el alta pide primero el código y, si vale, el resto de datos. Quien no tiene
+  v0.15: ampliar un préstamo lo pide quien tiene el artículo y lo confirma el dueño
+  (necesita supabase/migracion-v0.09.sql).
+  v0.16: en la ficha la foto se ve completa y al pulsarla se abre a pantalla completa,
+  con zoom (pellizco, doble toque o rueda) y paso de una foto a otra.
+  v0.17: notificaciones al móvil (Web Push). Se activan en Avisos, Perfil o el catálogo
+  (necesita supabase/v0.10 y la función «notificar»; sin ellas no se ofrecen).
+  v0.18: el alta pide primero el código y, si vale, el resto de datos. Quien no tiene
   código puede dejar su email para un único aviso cuando se abra el registro; lo confirma
-  con un código que le llega por correo.
+  con un código que le llega por correo
+  (necesita supabase/migracion-v0.08.sql y la función «lista-avisos»).
 */
 'use strict';
 
-const VERSION = 'v0.14';
-const NORMAS = 'v2 2026-12-24'; // versión de normas y privacidad que se acepta en el alta
+const VERSION = 'v0.18';
+const NORMAS = 'v4 2026-12-25'; // versión de normas y privacidad que se acepta en el alta
 const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de avisos
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
@@ -30,6 +37,7 @@ const E = {
   canal: null,       // canal de tiempo real
   chatAbierto: null, // id de la conversación en pantalla
   instalar: null,    // evento beforeinstallprompt
+  clavePush: null,   // clave pública de las notificaciones (null = aún no disponibles)
 };
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -114,8 +122,109 @@ function estrellas(a) {
   return `★ ${(a.estrellas_suma / a.estrellas_n).toFixed(1).replace('.', ',')}`;
 }
 function foto(a) { return (a && a.fotos && a.fotos[0]) || ''; }
+const ICONO_LUPA = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M16 16l5 5M10.5 4a6.5 6.5 0 1 0 0 13 6.5 6.5 0 0 0 0-13ZM10.5 7.5v6M7.5 10.5h6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>';
 function cargando() { vista.innerHTML = '<p class="vacio">Cargando…</p>'; }
 const ICONO_CORAZON = '<svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10Z" fill="currentColor"/></svg>';
+
+/* ---------- notificaciones al móvil ---------- */
+const PUSH_DE = 'trukeka-push-de'; // cuenta que las activó en este móvil
+const PUSH_NO = 'trukeka-push-no'; // pulsó «Ahora no» en el catálogo
+const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1);
+const instalada = () => matchMedia('(display-mode: standalone)').matches || !!navigator.standalone;
+const hayPush = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const enBase64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const deBase64 = t => Uint8Array.from(atob(t.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+
+async function suscripcionPush() {
+  const reg = await navigator.serviceWorker.getRegistration();
+  return reg ? reg.pushManager.getSubscription() : null;
+}
+// 'no' (no se ofrecen), 'instalar' (iPhone sin instalar), 'bloqueadas', 'activas' o 'inactivas'
+async function estadoPush() {
+  if (!E.clavePush) return 'no';
+  if (!hayPush()) return esIOS && !instalada() ? 'instalar' : 'no';
+  if (Notification.permission === 'denied') return 'bloqueadas';
+  const activa = Notification.permission === 'granted' && localStorage.getItem(PUSH_DE) === E.yo.id && await suscripcionPush().catch(() => null);
+  return activa ? 'activas' : 'inactivas';
+}
+async function suscribirPush() {
+  const reg = await navigator.serviceWorker.ready;
+  let s = await reg.pushManager.getSubscription();
+  // si la clave ha cambiado, la suscripción anterior ya no sirve
+  if (s && s.options.applicationServerKey && enBase64(s.options.applicationServerKey) !== E.clavePush) { await s.unsubscribe(); s = null; }
+  s = s || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: deBase64(E.clavePush) });
+  const { endpoint, keys } = s.toJSON();
+  await rpc('push_activar', { p_punto: endpoint, p_p256dh: keys.p256dh, p_auth: keys.auth });
+  localStorage.setItem(PUSH_DE, E.yo.id);
+}
+async function activarPush() {
+  // el permiso se pide lo primero: el iPhone solo lo acepta justo al pulsar
+  if (await Notification.requestPermission() !== 'granted') {
+    aviso(Notification.permission === 'denied' ? 'Has bloqueado las notificaciones. Puedes permitirlas en los ajustes del móvil' : 'No se han activado', 4500);
+    return;
+  }
+  await suscribirPush();
+  aviso('Notificaciones activadas en este móvil');
+}
+async function desactivarPush() {
+  localStorage.removeItem(PUSH_DE);
+  if (!hayPush()) return;
+  const s = await suscripcionPush();
+  if (!s) return;
+  await rpc('push_desactivar', { p_punto: s.endpoint }).catch(() => {});
+  await s.unsubscribe();
+}
+// Al entrar: renueva las de esta cuenta y quita las que dejó otra cuenta en este móvil.
+async function repasarPush() {
+  if (!hayPush()) return;
+  const de = localStorage.getItem(PUSH_DE);
+  if (de && de !== E.yo.id) {
+    localStorage.removeItem(PUSH_DE);
+    const s = await suscripcionPush();
+    if (s) await s.unsubscribe();
+  } else if (de && E.clavePush && Notification.permission === 'granted') await suscribirPush();
+}
+// Tarjeta para activar o desactivar. En el catálogo (breve) solo sale si falta activarlas.
+async function pintarPush(breve) {
+  const donde = $('#push');
+  if (!donde) return;
+  const estado = await estadoPush();
+  if (!donde.isConnected) return;
+  if (estado === 'no' || (breve && (['activas', 'bloqueadas'].includes(estado) || localStorage.getItem(PUSH_NO)))) { donde.innerHTML = ''; return; }
+  const texto = {
+    instalar: 'Para recibirlas en el iPhone, primero instala Trukeka: en Safari, pulsa Compartir y luego «Añadir a pantalla de inicio». Ábrela desde ahí y actívalas.',
+    bloqueadas: 'Están bloqueadas. Permite las notificaciones de Trukeka en los ajustes del móvil o del navegador.',
+    activas: 'Activadas en este móvil. Te avisa cuando te escriben, te piden algo o hay novedades en tus préstamos.',
+    inactivas: 'Entérate al momento cuando te escriban, te pidan algo o haya novedades en tus préstamos.',
+  }[estado];
+  donde.innerHTML = `<div class="tarjeta"><b>Notificaciones en el móvil</b><p class="ayuda">${texto}</p>
+    ${estado === 'instalar' && !breve || estado === 'bloqueadas' ? '' : `<div class="botones">
+      ${estado === 'inactivas' ? '<button class="boton" data-p="si">Activar</button>' : ''}
+      ${estado === 'activas' ? '<button class="boton discreto" data-p="quitar">Desactivar</button>' : ''}
+      ${breve ? '<button class="boton discreto" data-p="no">Ahora no</button>' : ''}</div>`}</div>`;
+  $$('[data-p]', donde).forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try {
+      if (b.dataset.p === 'si') await activarPush();
+      else if (b.dataset.p === 'quitar') { await desactivarPush(); aviso('Notificaciones desactivadas en este móvil'); }
+      else localStorage.setItem(PUSH_NO, '1');
+    } catch (e) { fallo(e); }
+    pintarPush(breve);
+  });
+}
+// Al abrir una conversación se quita su notificación de la pantalla del móvil
+async function quitarNotificacion(etiqueta) {
+  const reg = 'serviceWorker' in navigator && await navigator.serviceWorker.getRegistration();
+  if (reg && reg.getNotifications) (await reg.getNotifications({ tag: etiqueta })).forEach(n => n.close());
+}
+// Al pulsar una notificación con la app abierta, sw.js dice a qué pantalla ir
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.addEventListener('message', e => {
+    const ir = e.data && e.data.ir;
+    if (typeof ir !== 'string' || !ir.startsWith('#/')) return;
+    if (location.hash === ir) { if (E.yo) enrutar(); } else location.hash = ir;
+  });
+}
 
 /* ---------- arranque ---------- */
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); E.instalar = e; });
@@ -140,11 +249,15 @@ async function iniciar() {
     return pantallaEntrar();
   }
   try {
-    E.yo = await q(sb.from('perfiles').select('*').eq('id', session.user.id).single());
+    [E.yo, E.clavePush] = await Promise.all([
+      q(sb.from('perfiles').select('*').eq('id', session.user.id).single()),
+      q(sb.from('ajustes').select('*').single()).then(a => a.clave_push || null, () => null),
+    ]);
   } catch (e) {
     fallo(e); return pantallaEntrar();
   }
   rpc('estoy_aqui').catch(() => {});
+  repasarPush().catch(e => console.warn(e));
   $('#cabecera').hidden = false; $('#barra').hidden = false;
   pintarCreditos();
   pintarFranja();
@@ -218,7 +331,7 @@ async function refrescarGlobos() {
     const [{ count: avisos }, bandeja, pendientes] = await Promise.all([
       sb.from('avisos').select('id', { count: 'exact', head: true }).eq('usuario', E.yo.id).eq('leido', false),
       rpc('bandeja'),
-      q(sb.from('operaciones').select('id', { count: 'exact' }).eq('dueno', E.yo.id).eq('estado', 'pedida')),
+      q(sb.from('operaciones').select('id', { count: 'exact' }).eq('dueno', E.yo.id).or('estado.eq.pedida,and(estado.eq.en_curso,ampliacion.eq.pedida)')),
     ]);
     ponerGlobo('#globo-avisos', avisos || 0);
     ponerGlobo('#globo-bandeja', (bandeja || []).reduce((s, c) => s + Number(c.no_leidos || 0), 0));
@@ -484,7 +597,9 @@ async function pantallaCatalogo() {
       <select id="f-pz"><option value="">Piezas</option><option value="0-499">Menos de 500</option><option value="500-1000">500 a 1000</option><option value="1001-99999">Más de 1000</option></select>
       <select id="f-fav"><option value="">Todos</option><option value="fav">Mis favoritos</option></select>
     </div>
+    <div id="push"></div>
     <div id="lista" class="rejilla"><p class="vacio">Cargando…</p></div>`;
+  pintarPush(true).catch(() => {});
   $('#f-cat').value = filtros.categoria; $('#f-est').value = filtros.estado;
   $('#f-op').value = filtros.operacion; $('#f-pz').value = filtros.piezas; $('#f-fav').value = filtros.fav || '';
   const cambia = () => {
@@ -643,7 +758,7 @@ async function pantallaArticulo(id) {
 
   const historial = ops.filter(o => ['en_curso', 'cerrada', 'no_devuelto'].includes(o.estado));
   vista.innerHTML = `
-    <div class="galeria">${a.fotos.length ? a.fotos.map(f => `<img src="${esc(f)}" alt="">`).join('') : `<div class="vacia">Sin foto</div>`}</div>
+    <div class="galeria">${a.fotos.length ? a.fotos.map((f, i) => `<button type="button" data-foto="${i}" aria-label="Ampliar foto ${i + 1} de ${a.fotos.length}"><img src="${esc(f)}" alt=""><span class="lupa">${ICONO_LUPA}</span></button>`).join('') : `<div class="vacia">Sin foto</div>`}</div>
     <div class="fila" style="margin-top:.8rem">
       <h1 class="crece" style="margin:0">${esc(a.titulo)}</h1>
       ${mio ? '' : `<button class="corazon ${esFav ? 'si' : ''}" id="b-fav" style="position:static" aria-label="Favorito">${ICONO_CORAZON}</button>`}
@@ -668,6 +783,7 @@ async function pantallaArticulo(id) {
       ${historial.map(o => `<li>${NOMBRE_OP[o.tipo]} a <b>${esc(o.rec?.nombre)}</b> <small>${fecha(o.entregada_en || o.pedida_en)}${o.devuelta_en ? ' → ' + fecha(o.devuelta_en) : ''} · ${ESTADO_OP[o.estado]}${o.completo === false ? ' · faltaban piezas' : ''}${o.nota_devolucion ? ' · ' + esc(o.nota_devolucion) : ''}</small></li>`).join('')}
     </ul>`;
 
+  $$('[data-foto]').forEach(b => b.onclick = () => abrirVisor(a.fotos, +b.dataset.foto));
   $$('[data-est]').forEach(b => b.onclick = async () => {
     const est = b.dataset.est;
     if (est === 'retirado' && !confirm('¿Retirar el artículo? Dejará de verse en el catálogo. Puedes volver a ofrecerlo luego.')) return;
@@ -690,6 +806,139 @@ async function pantallaArticulo(id) {
   if (bd) bd.onclick = ev => { ev.preventDefault(); denunciar('articulo', a.id, a.titulo); };
   const brA = $('#b-reclamar-art');
   if (brA) brA.onclick = () => dialogoReclamar(a.id, a.titulo);
+}
+
+// Visor de fotos a pantalla completa. Pellizco, doble toque o rueda para ampliar; con la
+// foto ampliada se arrastra para recorrerla y sin ampliar se desliza para pasar a otra.
+// Se cierra con la X, con Escape o con el botón Atrás del móvil.
+function abrirVisor(fotos, inicio) {
+  const MAX = 5, varias = fotos.length > 1;
+  const flecha = d => `<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path d="${d}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+  const capa = document.createElement('dialog');
+  capa.className = 'visor';
+  capa.setAttribute('aria-label', 'Foto ampliada');
+  capa.innerHTML = `<div class="visor-zona"><img alt=""></div>
+    <button type="button" class="visor-cerrar" aria-label="Cerrar">${flecha('M6 6l12 12M18 6L6 18')}</button>
+    ${varias ? `<button type="button" class="visor-ant" aria-label="Foto anterior">${flecha('M15 5l-7 7 7 7')}</button>
+    <button type="button" class="visor-sig" aria-label="Foto siguiente">${flecha('M9 5l7 7-7 7')}</button>
+    <span class="visor-cuenta" role="status"></span>` : ''}`;
+  const zona = $('.visor-zona', capa), img = $('img', capa);
+  let i = inicio, k = 1, x = 0, y = 0; // foto actual, aumento y desplazamiento desde el centro
+
+  const pintar = () => { img.style.transform = `translate(${x}px, ${y}px) scale(${k})`; };
+  // No deja arrastrar la foto más allá de sus bordes
+  const limitar = () => {
+    const W = zona.clientWidth, H = zona.clientHeight;
+    const r = Math.min(W / (img.naturalWidth || W), H / (img.naturalHeight || H));
+    const mx = Math.max(0, ((img.naturalWidth || W) * r * k - W) / 2);
+    const my = Math.max(0, ((img.naturalHeight || H) * r * k - H) / 2);
+    x = Math.max(-mx, Math.min(mx, x)); y = Math.max(-my, Math.min(my, y));
+  };
+  // Amplía dejando quieto el punto (px, py) que se está tocando
+  const ampliar = (nuevo, px = 0, py = 0) => {
+    nuevo = Math.max(1, Math.min(MAX, nuevo));
+    x = px - (px - x) * nuevo / k; y = py - (py - y) * nuevo / k; k = nuevo;
+    limitar(); pintar();
+  };
+  const ver = n => {
+    i = Math.max(0, Math.min(fotos.length - 1, n));
+    k = 1; x = 0; y = 0; pintar();
+    img.alt = ''; img.src = fotos[i];
+    if (varias) {
+      $('.visor-ant', capa).hidden = i === 0;
+      $('.visor-sig', capa).hidden = i === fotos.length - 1;
+      $('.visor-cuenta', capa).textContent = `${i + 1} de ${fotos.length}`;
+    }
+  };
+
+  const dedos = new Map();
+  let pellizco = null, gesto = null, toque = null;
+  const punto = ev => {
+    const c = zona.getBoundingClientRect();
+    return { x: ev.clientX - c.left - c.width / 2, y: ev.clientY - c.top - c.height / 2 };
+  };
+  const medir = () => {
+    const [a, b] = [...dedos.values()];
+    return { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+  };
+  zona.onpointerdown = ev => {
+    if (ev.button || dedos.size === 2) return;
+    zona.setPointerCapture(ev.pointerId);
+    const p = punto(ev);
+    dedos.set(ev.pointerId, p);
+    if (dedos.size === 1) gesto = { x: p.x, y: p.y, movido: false, varios: false };
+    else { gesto.varios = true; pellizco = medir(); if (k === 1) x = 0; }
+  };
+  zona.onpointermove = ev => {
+    const antes = dedos.get(ev.pointerId);
+    if (!antes) return;
+    const p = punto(ev);
+    dedos.set(ev.pointerId, p);
+    if (dedos.size === 2) {
+      const m = medir();
+      x += m.x - pellizco.x; y += m.y - pellizco.y;
+      ampliar(k * m.d / pellizco.d, m.x, m.y);
+      pellizco = m;
+      return;
+    }
+    if (Math.hypot(p.x - gesto.x, p.y - gesto.y) > 10) gesto.movido = true;
+    if (k > 1) { x += p.x - antes.x; y += p.y - antes.y; limitar(); pintar(); }
+    else if (varias && gesto.movido && !gesto.varios) { x = p.x - gesto.x; pintar(); }
+  };
+  zona.onpointerup = zona.onpointercancel = ev => {
+    if (!dedos.delete(ev.pointerId)) return;
+    pellizco = null;
+    if (dedos.size) return;
+    const p = punto(ev), dx = p.x - gesto.x, dy = p.y - gesto.y;
+    const cancelado = ev.type === 'pointercancel';
+    if (k === 1) {
+      const pasar = !cancelado && !gesto.varios && varias && Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy);
+      const n = i + (dx < 0 ? 1 : -1);
+      if (pasar && fotos[n]) { toque = null; ver(n); return; }
+      x = 0; y = 0; pintar();
+    }
+    if (cancelado || gesto.movido || gesto.varios) { toque = null; return; }
+    if (toque && ev.timeStamp - toque.t < 350 && Math.hypot(p.x - toque.x, p.y - toque.y) < 40) {
+      toque = null;
+      ampliar(k > 1 ? 1 : 2.5, p.x, p.y);
+    } else toque = { t: ev.timeStamp, x: p.x, y: p.y };
+  };
+  zona.addEventListener('wheel', ev => {
+    ev.preventDefault();
+    const p = punto(ev);
+    ampliar(k * Math.exp(-ev.deltaY / 400), p.x, p.y);
+  }, { passive: false });
+
+  // Al abrir se añade un paso al historial para que Atrás cierre el visor y no la ficha
+  let cerrando = false;
+  const cerrar = () => { if (!cerrando) { cerrando = true; history.back(); } };
+  const alGirar = () => { limitar(); pintar(); };
+  const quitar = () => {
+    cerrando = true;
+    window.removeEventListener('popstate', quitar);
+    window.removeEventListener('resize', alGirar);
+    capa.close(); capa.remove();
+  };
+  capa.addEventListener('cancel', ev => { ev.preventDefault(); cerrar(); });
+  capa.addEventListener('close', cerrar);
+  capa.addEventListener('keydown', ev => {
+    if (ev.key === 'ArrowLeft') ver(i - 1);
+    else if (ev.key === 'ArrowRight') ver(i + 1);
+    else if (ev.key === '+') ampliar(k * 1.5);
+    else if (ev.key === '-') ampliar(k / 1.5);
+  });
+  $('.visor-cerrar', capa).onclick = cerrar;
+  if (varias) {
+    $('.visor-ant', capa).onclick = () => ver(i - 1);
+    $('.visor-sig', capa).onclick = () => ver(i + 1);
+  }
+  img.onerror = () => { img.alt = 'No se ha podido cargar la foto'; };
+  window.addEventListener('resize', alGirar);
+  document.body.appendChild(capa);
+  capa.showModal();
+  history.pushState({ visor: true }, '');
+  window.addEventListener('popstate', quitar);
+  ver(inicio);
 }
 
 async function pedir(a, tipo) {
@@ -936,6 +1185,7 @@ async function pantallaPrestamos() {
   const recibidas = ops.filter(o => o.dueno === yo && o.estado === 'pedida');
   const tengo = ops.filter(o => o.receptor === yo && ['reservada', 'en_curso'].includes(o.estado));
   const fuera = ops.filter(o => o.dueno === yo && ['reservada', 'en_curso'].includes(o.estado));
+  const ampliaciones = fuera.filter(o => o.estado === 'en_curso' && o.ampliacion === 'pedida');
   const enviadas = ops.filter(o => o.receptor === yo && o.estado === 'pedida');
   const porValorar = ops.filter(o => ['cerrada', 'no_devuelto'].includes(o.estado) && !valoradas.has(o.id));
   const pasadas = ops.filter(o => ['cerrada', 'no_devuelto', 'cancelada', 'rechazada', 'caducada'].includes(o.estado));
@@ -960,6 +1210,18 @@ async function pantallaPrestamos() {
     const d = diasHasta(o.vence);
     return `<p class="ayuda">${d > 0 ? `Quedan ${d} días (vence el ${fecha(o.vence)})` : d === 0 ? 'Vence hoy' : `Venció hace ${-d} días`}${o.ampliada ? ' · ampliado' : ''}</p>`;
   };
+  // Fecha a la que pasaría el préstamo si el dueño acepta (si ya venció, cuenta desde hoy; igual que en el servidor)
+  const fechaAmpliada = o => {
+    const d = new Date(); d.setHours(12, 0, 0, 0);
+    d.setDate(d.getDate() + Math.max(diasHasta(o.vence), 0) + 21);
+    return d.toLocaleDateString('es-ES', { day: 'numeric', month: 'short' });
+  };
+  const notaAmpliacion = o => {
+    if (o.estado !== 'en_curso' || !o.ampliacion) return '';
+    const mio = o.dueno === yo;
+    if (o.ampliacion === 'pedida') return `<p class="ayuda">${mio ? 'Te ha pedido 21 días más. Responde arriba, en «Peticiones para ti».' : `Has pedido 21 días más. Falta que ${esc(o.due?.nombre)} lo confirme; hasta entonces la fecha no cambia.`}</p>`;
+    return `<p class="ayuda">${mio ? 'No has aceptado ampliarlo.' : `${esc(o.due?.nombre)} no ha aceptado ampliarlo.`}</p>`;
+  };
   const botonEntrega = o => {
     if (o.estado !== 'reservada') return '';
     if (!o.entrega_marcada_por) return `<button class="boton peque" data-acc="entregado" data-op="${o.id}">Marcar entregado</button>`;
@@ -968,19 +1230,21 @@ async function pantallaPrestamos() {
   };
 
   let html = `<h1>Préstamos</h1>`;
-  if (recibidas.length) html += `<h2>Peticiones para ti</h2>` + recibidas.map(o => tarjeta(o,
+  if (recibidas.length || ampliaciones.length) html += `<h2>Peticiones para ti</h2>` + ampliaciones.map(o => tarjeta(o,
+    `<button class="boton peque" data-acc="ampliar-si" data-op="${o.id}">Aceptar</button><button class="boton peligro peque" data-acc="ampliar-no" data-op="${o.id}">Rechazar</button>`,
+    `<p><b>Pide 21 días más.</b> Ahora vence el ${fecha(o.vence)}; si aceptas, pasa al ${fechaAmpliada(o)}.</p>`)).join('') + recibidas.map(o => tarjeta(o,
     `<button class="boton peque" data-acc="aceptar" data-op="${o.id}">Aceptar</button><button class="boton peligro peque" data-acc="rechazar" data-op="${o.id}">Rechazar</button>`)).join('');
   if (porValorar.length) html += `<h2>Por valorar</h2>` + porValorar.map(o => tarjeta(o, `<button class="boton peque" data-acc="valorar" data-op="${o.id}">Valorar</button>`)).join('');
   html += `<h2>De otros</h2>` + (tengo.length ? tengo.map(o => tarjeta(o,
     botonEntrega(o) +
-    (o.estado === 'en_curso' && o.tipo === 'prestamo' && !o.ampliada ? `<button class="boton secundario peque" data-acc="ampliar" data-op="${o.id}">Pedir 21 días más</button>` : '') +
+    (o.estado === 'en_curso' && o.tipo === 'prestamo' && !o.ampliada && !o.ampliacion ? `<button class="boton secundario peque" data-acc="ampliar" data-op="${o.id}">Pedir 21 días más</button>` : '') +
     (o.estado === 'reservada' ? `<button class="boton peligro peque" data-acc="cancelar" data-op="${o.id}">Cancelar</button>` : ''),
-    plazo(o) + (o.art?.en_plancha && o.estado === 'en_curso' ? '<p class="ayuda">Recuerda devolverlo montado en la plancha (forro).</p>' : ''))).join('') : '<p class="tenue">Nada ahora mismo.</p>');
+    plazo(o) + notaAmpliacion(o) + (o.art?.en_plancha && o.estado === 'en_curso' ? '<p class="ayuda">Recuerda devolverlo montado en la plancha (forro).</p>' : ''))).join('') : '<p class="tenue">Nada ahora mismo.</p>');
   html += `<h2>Lo mío fuera</h2>` + (fuera.length ? fuera.map(o => tarjeta(o,
     botonEntrega(o) +
     (o.estado === 'en_curso' ? `<button class="boton peque" data-acc="devuelto" data-op="${o.id}" data-puzzle="${o.art?.categoria === 'puzzle' ? 1 : ''}">Confirmar devolución</button>` : '') +
     (o.estado === 'en_curso' && diasHasta(o.vence) < 0 ? `<button class="boton peligro peque" data-acc="nodevuelto" data-op="${o.id}">No devuelto</button>` : ''),
-    plazo(o))).join('') : '<p class="tenue">Nada prestado ni reservado.</p>');
+    plazo(o) + notaAmpliacion(o))).join('') : '<p class="tenue">Nada prestado ni reservado.</p>');
   const filaArt = a => `<a class="tarjeta fila" href="#/articulo/${a.id}" style="color:inherit">
       ${foto(a) ? `<img src="${esc(foto(a))}" alt="" style="width:48px;height:48px;object-fit:cover;border-radius:8px">` : ''}
       <span class="crece"><b>${esc(a.titulo)}</b><br><small class="tenue">${a.categoria === 'puzzle' ? (a.piezas ? a.piezas + ' piezas' : 'Puzzle') : (a.autor || 'Libro')}</small></span>${badge(a.estado)}</a>`;
@@ -1010,7 +1274,9 @@ async function accionOperacion(acc, op, esPuzzle, o) {
       const r = await rpc('marcar_entregado', { p_op: op });
       aviso(r === 'marcado' ? 'Marcado. Falta que la otra persona lo confirme.' : 'Entrega confirmada');
     }
-    else if (acc === 'ampliar') { await rpc('ampliar_prestamo', { p_op: op }); aviso('Préstamo ampliado 21 días'); }
+    else if (acc === 'ampliar') { await rpc('ampliar_prestamo', { p_op: op }); aviso('Ampliación pedida. Falta que el dueño la confirme.'); }
+    else if (acc === 'ampliar-si') { await rpc('responder_ampliacion', { p_op: op, p_aceptar: true }); aviso('Préstamo ampliado 21 días'); }
+    else if (acc === 'ampliar-no') { if (!confirm('¿Rechazar la ampliación? La fecha de devolución no cambia.')) return; await rpc('responder_ampliacion', { p_op: op, p_aceptar: false }); aviso('Ampliación rechazada'); }
     else if (acc === 'devuelto') { const ok = await dialogoDevolucion(op, esPuzzle); if (!ok) return; }
     else if (acc === 'nodevuelto') {
       if (!confirm('¿Cerrar como NO devuelto? Te quedas el crédito de fianza y el artículo deja de ofrecerse.')) return;
@@ -1122,6 +1388,7 @@ async function pantallaChat(id) {
   msgs.forEach(m => pintarMensaje(m, false));
   window.scrollTo(0, document.body.scrollHeight);
   rpc('marcar_leidos', { p_conv: id }).then(refrescarGlobos).catch(() => {});
+  quitarNotificacion('chat-' + id).catch(() => {});
   $$('[data-acc]').forEach(b => b.onclick = async () => {
     await accionOperacion(b.dataset.acc, op.id, false, op);
     if (ruta()[0] === 'chat') pantallaChat(id);
@@ -1154,9 +1421,10 @@ function pintarMensaje(m, desplazar) {
 /* ---------- avisos ---------- */
 async function pantallaAvisos() {
   const avisos = await q(sb.from('avisos').select('*').eq('usuario', E.yo.id).order('creado', { ascending: false }).limit(100));
-  vista.innerHTML = `<h1>Avisos</h1>` + (avisos.length ? `<ul class="lista">${avisos.map(a => `
+  vista.innerHTML = `<h1>Avisos</h1><div id="push"></div>` + (avisos.length ? `<ul class="lista">${avisos.map(a => `
     <li><a class="aviso ${a.leido ? '' : 'nuevo'}" href="${esc(a.enlace || '#/avisos')}">${esc(a.texto)}<br><small class="tenue">${fechaHora(a.creado)}</small></a></li>`).join('')}</ul>`
     : `<p class="vacio">Sin avisos todavía.</p>`);
+  pintarPush().catch(() => {});
   if (avisos.some(a => !a.leido)) {
     await q(sb.from('avisos').update({ leido: true }).eq('usuario', E.yo.id).eq('leido', false));
     refrescarGlobos();
@@ -1235,8 +1503,6 @@ async function pantallaCuenta() {
     suspendida() ? rpc('mi_reclamacion', { p_articulo: null }).catch(() => null) : null,
   ]);
   const y = E.yo, libres = y.creditos - y.retenidos;
-  const esIOS = /iphone|ipad|ipod/i.test(navigator.userAgent);
-  const instalada = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
   vista.innerHTML = `
     <h1>${esc(y.nombre)}</h1>
     ${suspendida() ? `<div class="tarjeta"><b>Tu cuenta está ${hastaSuspension()}.</b>
@@ -1251,9 +1517,10 @@ async function pantallaCuenta() {
       <div class="crece"><div class="cifra">${y.retenidos}</div><small>retenidos como fianza</small></div>
       <small>Movimientos ›</small>
     </a>
-    ${instalada ? '' : `<div class="tarjeta"><b>Instala Trukeka en el móvil</b>
+    ${instalada() ? '' : `<div class="tarjeta"><b>Instala Trukeka en el móvil</b>
       <p class="ayuda">${esIOS ? 'En Safari, pulsa Compartir y luego «Añadir a pantalla de inicio».' : 'Se abrirá como una app, sin barra del navegador.'}</p>
       ${E.instalar ? '<button class="boton" id="b-instalar">Instalar</button>' : ''}</div>`}
+    <div id="push"></div>
     <h2>Invitar a un vecino</h2>
     ${ajustes.invitacion_obligatoria ? '<p class="ayuda">Durante la prueba solo se entra con un código. Cada código sirve una vez y dura 24 horas.</p>' : ''}
     <ul class="lista">${invs.filter(i => i.usado_por || !i.caduca || new Date(i.caduca) > new Date() || new Date(i.caduca) > new Date(Date.now() - 7 * 864e5)).map(i => {
@@ -1285,6 +1552,7 @@ async function pantallaCuenta() {
     ${esAdmin ? '<h2>Administración</h2><ul class="lista"><li><a href="admin/">Panel de administración</a></li></ul>' : ''}
     <div class="botones"><button class="boton peligro ancho" id="b-borrar">Borrar mi cuenta</button></div>
     <p class="ayuda" style="text-align:center">Trukeka ${VERSION} · la app solo pone en contacto a los vecinos; atendemos denuncias.</p>`;
+  pintarPush().catch(() => {});
   const brc = $('#b-reclamar');
   if (brc) brc.onclick = () => dialogoReclamar(null);
   $('#b-inv').onclick = async () => { try { await rpc('crear_invitacion'); pantallaCuenta(); } catch (e) { fallo(e); } };
@@ -1310,7 +1578,7 @@ async function pantallaCuenta() {
     const { error } = await sb.auth.updateUser({ password: ev.target.clave.value });
     if (error) fallo(error); else { aviso('Contraseña cambiada'); ev.target.reset(); }
   };
-  $('#b-salir').onclick = async () => { await sb.auth.signOut(); location.hash = ''; };
+  $('#b-salir').onclick = async () => { await desactivarPush().catch(() => {}); await sb.auth.signOut(); location.hash = ''; };
   $('#b-borrar').onclick = () => borrarCuenta();
 }
 
@@ -1325,6 +1593,7 @@ async function borrarCuenta() {
     const { data: fotos } = await sb.storage.from('fotos').list(E.yo.id, { limit: 1000 });
     if (fotos && fotos.length) await sb.storage.from('fotos').remove(fotos.map(f => `${E.yo.id}/${f.name}`));
     await rpc('borrar_cuenta', { p_comprobar: false });
+    await desactivarPush().catch(() => {});
     await sb.auth.signOut().catch(() => {});
     vista.innerHTML = `<div class="entrar"><div class="logo">Trukeka</div><div class="tarjeta"><p>Tu cuenta y todos tus datos se han borrado. Gracias por haber participado.</p></div><button class="boton ancho" id="b-fin">Salir</button></div>`;
     $('#b-fin').onclick = () => { location.hash = ''; location.reload(); };

@@ -9,7 +9,7 @@
 --   5. Panel: ver la lista y borrar a los ya avisados.
 --   6. Limpieza cada hora.
 -- Son 3 bloques. Se pegan en orden en el SQL Editor de Supabase (se pueden repetir).
--- Hay que aplicarlos ANTES de publicar la app v0.14; la v0.12 y la v0.13 siguen funcionando.
+-- Hay que aplicarlos ANTES de publicar la app v0.18; las anteriores siguen funcionando.
 
 -- ===== BLOQUE 1 de 3: límite de intentos y comprobar el código =====
 

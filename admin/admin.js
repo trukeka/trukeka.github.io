@@ -1,5 +1,5 @@
 /*
-  Trukeka · admin/admin.js · v0.03 · 2026-12-24
+  Trukeka · admin/admin.js · v0.03 · 2026-12-25
   Explicación: panel de administración. Entrada con email, contraseña y verificación en
   dos pasos (código de una app de autenticación; sesión propia, separada de la app) y pestañas: resumen, denuncias, usuarios, artículos, préstamos,
   invitaciones, créditos y registro. Todo pasa por funciones admin_* de Supabase, que

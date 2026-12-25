@@ -1,9 +1,10 @@
 /*
-  Trukeka · estilos.css · v0.03 · 2026-12-21
+  Trukeka · estilos.css · v0.04 · 2026-12-24
   Explicación: estilos de la app. Colores apagados (hueso, carbón, salvia), tarjetas
   planas con borde fino, tipografía del sistema y botones grandes para el pulgar.
   v0.02: casilla de aceptación del alta y enlaces legales.
   v0.03: franja de cuenta suspendida.
+  v0.04: foto completa en la ficha y visor a pantalla completa con zoom.
 */
 :root {
   --hueso: #F5F3EE;
@@ -130,7 +131,11 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--salvia-clar
 
 /* Ficha */
 .galeria { display: flex; gap: .5rem; overflow-x: auto; scroll-snap-type: x mandatory; margin: 0 -1rem; padding: 0 1rem; }
-.galeria img { flex: 0 0 88%; max-width: 480px; aspect-ratio: 1; object-fit: cover; border-radius: var(--radio); scroll-snap-align: center; border: 1px solid var(--linea); }
+.galeria button { position: relative; flex: 0 0 88%; min-width: 0; padding: 0; display: flex; align-items: center; justify-content: center; border: 1px solid var(--linea); border-radius: var(--radio); background: var(--papel); overflow: hidden; scroll-snap-align: center; cursor: zoom-in; }
+.galeria button:only-child { flex-basis: 100%; }
+.galeria button:focus-visible { outline: 2px solid var(--salvia); outline-offset: -2px; }
+.galeria img { display: block; max-width: 100%; max-height: 60vh; }
+.galeria .lupa { position: absolute; right: 8px; bottom: 8px; width: 34px; height: 34px; border-radius: 50%; background: rgba(46,46,46,.6); color: #fff; display: flex; align-items: center; justify-content: center; }
 .galeria .vacia { flex: 1; aspect-ratio: 16/9; background: var(--salvia-clara); border-radius: var(--radio); display: flex; align-items: center; justify-content: center; color: var(--piedra); }
 .datos { display: grid; grid-template-columns: auto 1fr; gap: .25rem .9rem; font-size: .92rem; }
 .datos dt { color: var(--piedra); }
@@ -138,6 +143,18 @@ input:focus, select:focus, textarea:focus { outline: 2px solid var(--salvia-clar
 .lista { list-style: none; padding: 0; margin: 0; }
 .lista li { padding: .65rem 0; border-bottom: 1px solid var(--linea); }
 .lista li:last-child { border-bottom: 0; }
+
+/* Visor de fotos */
+.visor { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: #1E1E1E; color: #fff; overflow: hidden; }
+.visor::backdrop { background: #1E1E1E; }
+.visor-zona { position: absolute; inset: 0; overflow: hidden; touch-action: none; user-select: none; -webkit-user-select: none; }
+.visor-zona img { width: 100%; height: 100%; object-fit: contain; display: block; pointer-events: none; -webkit-touch-callout: none; }
+.visor button { position: absolute; width: 46px; height: 46px; padding: 0; border: 0; border-radius: 50%; background: rgba(0,0,0,.55); color: #fff; display: flex; align-items: center; justify-content: center; cursor: pointer; }
+.visor button:focus-visible { outline: 2px solid #fff; }
+.visor-cerrar { top: calc(12px + env(safe-area-inset-top)); right: 12px; }
+.visor-ant { left: 10px; top: calc(50% - 23px); }
+.visor-sig { right: 10px; top: calc(50% - 23px); }
+.visor-cuenta { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(14px + env(safe-area-inset-bottom)); padding: .2rem .7rem; border-radius: 999px; background: rgba(0,0,0,.55); font-size: .85rem; pointer-events: none; }
 
 /* Fotos en publicar */
 .fotos-subidas { display: flex; flex-wrap: wrap; gap: .5rem; margin: .4rem 0; }
