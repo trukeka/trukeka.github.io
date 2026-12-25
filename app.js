@@ -30,7 +30,7 @@
   v0.25: límite de personas durante la prueba. Con el cupo lleno, el alta y el Perfil lo
   explican y no se ofrecen códigos (necesita supabase/v0.11; sin él, todo sigue igual).
   Los códigos de invitación salen del Perfil a su propia pantalla (#/invitar): crear,
-  activos e histórico.
+  activos e histórico. Un solo código activo por persona.
 */
 'use strict';
 
@@ -1631,13 +1631,13 @@ async function pantallaInvitar() {
     <h1>Invita a un vecino</h1>
     ${lleno ? `<div class="tarjeta"><b>${esc(lleno)}</b><p class="ayuda">Por ahora los códigos de invitación están desactivados.</p></div>`
       : `<p class="ayuda">${ajustes.invitacion_obligatoria ? 'Durante la prueba solo se entra con un código. ' : ''}Cada código sirve para una sola persona y dura 24 horas.</p>
-    <div class="botones"><button class="boton ancho" id="b-inv">Crear código</button></div>`}
-    ${activos.length ? `<h2>${lleno ? 'Sin usar' : 'Activos'}</h2>
+    ${activos.length ? '<p class="ayuda">Podrás crear otro cuando el que tienes activo se use o caduque.</p>' : '<div class="botones"><button class="boton ancho" id="b-inv">Crear código</button></div>'}`}
+    ${activos.length ? `<h2>${lleno ? 'Sin usar' : activos.length > 1 ? 'Activos' : 'Activo'}</h2>
     <ul class="lista">${activos.map(i => `<li class="fila"><span class="crece"><span class="codigo">${esc(i.codigo)}</span><br><small class="tenue">${i.caduca ? `vale hasta ${fechaHora(i.caduca)}` : 'no caduca'}</small></span>${lleno ? '<small class="tenue">desactivado</small>' : `<button class="boton secundario peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`).join('')}</ul>` : ''}
     <h2>Histórico</h2>
     ${historico.length ? `<ul class="lista">${historico.map(i => `<li><span class="codigo">${esc(i.codigo)}</span><br><small class="tenue">${usado(i) ? `usado por ${esc(i.u?.nombre || 'una cuenta borrada')}${i.usado_en ? ` · ${fechaHora(i.usado_en)}` : ''}` : `caducado · ${fechaHora(i.caduca)}`}</small></li>`).join('')}</ul>` : '<p class="tenue">Aquí verás los códigos usados y caducados.</p>'}`;
-  if (!lleno) $('#b-inv').onclick = async ev => {
-    const b = ev.currentTarget;
+  const b = $('#b-inv');
+  if (b) b.onclick = async () => {
     b.disabled = true;
     try { await rpc('crear_invitacion'); await pantallaInvitar(); } catch (e) { fallo(e); b.disabled = false; }
   };

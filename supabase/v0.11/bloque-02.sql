@@ -1,7 +1,8 @@
--- Trukeka · supabase/v0.11/bloque-02.sql · v0.01 · 2026-12-25
+-- Trukeka · supabase/v0.11/bloque-02.sql · v0.02 · 2026-12-25
 -- Explicación: límite de personas durante la prueba (2 de 2). Con el cupo lleno no se pueden
 -- usar ni crear códigos. Los que queden sin usar vuelven a valer si se sube el límite y no
--- han caducado. Se puede repetir.
+-- han caducado. Además: cada persona tiene un solo código activo (el panel no tiene ese tope)
+-- y un código usado no revive aunque se borre la cuenta que lo usó. Se puede repetir.
 create or replace function public._problema_codigo(p_codigo text) returns text
 language plpgsql security definer set search_path = public as $$
 begin
@@ -9,7 +10,7 @@ begin
   if _al_limite('codigo', 15) then
     return 'Demasiados intentos. Prueba de nuevo dentro de una hora';
   end if;
-  if exists(select 1 from invitaciones where codigo = upper(trim(coalesce(p_codigo, ''))) and usado_por is null
+  if exists(select 1 from invitaciones where codigo = upper(trim(coalesce(p_codigo, ''))) and usado_por is null and usado_en is null
             and (caduca is null or caduca > now())) then
     return null;
   end if;
@@ -23,9 +24,10 @@ declare v text;
 begin
   if auth.uid() is null then raise exception 'Sin sesión'; end if;
   if cupo_lleno() is not null then raise exception '%', cupo_lleno(); end if;
-  if (select count(*) from invitaciones where creado_por = auth.uid() and usado_por is null
-      and (caduca is null or caduca > now())) >= 5 then
-    raise exception 'Ya tienes 5 códigos sin usar';
+  perform pg_advisory_xact_lock(hashtext('invitar' || auth.uid()));
+  if exists(select 1 from invitaciones where creado_por = auth.uid() and usado_por is null and usado_en is null
+            and (caduca is null or caduca > now())) then
+    raise exception 'Ya tienes un código activo. Podrás crear otro cuando se use o caduque';
   end if;
   v := _codigo_nuevo();
   insert into invitaciones(codigo, creado_por, caduca)
@@ -60,8 +62,8 @@ begin
     raise exception 'Ese nombre de usuario ya existe';
   end if;
   if v_codigo <> '' then
-    perform 1 from invitaciones where codigo = v_codigo and usado_por is null for update;
-    v_inv := (select t from invitaciones t where codigo = v_codigo and usado_por is null
+    perform 1 from invitaciones where codigo = v_codigo and usado_por is null and usado_en is null for update;
+    v_inv := (select t from invitaciones t where codigo = v_codigo and usado_por is null and usado_en is null
               and (caduca is null or caduca > now()));
   end if;
   if v_aj.invitacion_obligatoria and v_inv.codigo is null then

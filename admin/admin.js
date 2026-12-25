@@ -561,7 +561,7 @@ async function pantallaInvitaciones() {
     rpc('admin_cupo').catch(() => null)]); // null = falta supabase/v0.11
   const lleno = cupo && r.invitacion_obligatoria && cupo.ocupadas >= cupo.max;
   const tanda = lista.slice(0, TANDA).map(l => l.email);
-  const libres = invs.filter(i => !i.usado_por);  // incluye caducados (se borran a los 30 días)
+  const libres = invs.filter(i => !i.usado_por && !i.usado_en);  // incluye caducados (se borran a los 30 días)
   vista.innerHTML = `
     <h1>Invitaciones</h1>
     <label class="casilla"><input type="checkbox" id="obligatoria" ${r.invitacion_obligatoria ? 'checked' : ''}>
@@ -577,7 +577,7 @@ async function pantallaInvitaciones() {
     ${libres.length ? `<ul class="lista">${libres.map(i => { const cad = i.caduca && new Date(i.caduca) <= new Date(); return `<li class="fila"><span class="crece"><span class="codigo">${esc(i.codigo)}</span><br><small class="tenue">de ${esc(i.creado_por || '—')} · ${fecha(i.creado)}${i.caduca ? (cad ? ' · caducado' : ` · vale hasta ${fechaHora(i.caduca)}`) : ' · no caduca'}</small></span>
       ${cad || lleno ? '' : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`; }).join('')}</ul>` : '<p class="tenue">No hay códigos libres.</p>'}
     <h2>Usadas (${invs.length - libres.length})</h2>
-    <ul class="lista">${invs.filter(i => i.usado_por).map(i => `<li><b>${esc(i.usado_por)}</b> entró con <span class="codigo">${esc(i.codigo)}</span>
+    <ul class="lista">${invs.filter(i => i.usado_por || i.usado_en).map(i => `<li><b>${esc(i.usado_por || 'Una cuenta borrada')}</b> entró con <span class="codigo">${esc(i.codigo)}</span>
       <br><small class="tenue">código de ${esc(i.creado_por || '—')} · ${fecha(i.usado_en)}</small></li>`).join('')}</ul>
     <h2>Lista de espera para entrar (${lista.length})</h2>
     <p class="ayuda">Personas sin código que han confirmado su email y han pedido un único aviso cuando se abra el registro. No uses estos emails para nada más.</p>
