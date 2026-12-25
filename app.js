@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.24 · 2026-12-25
+  Trukeka · app.js · v0.25 · 2026-12-25
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -27,10 +27,12 @@
   v0.23: ojo para ver la contraseña en todos los campos de contraseña.
   v0.24: con el enlace de recuperación no se puede usar la app (ni se ve el menú) hasta
   guardar la contraseña nueva; cancelar cierra la sesión.
+  v0.25: límite de personas durante la prueba. Con el cupo lleno, el alta y el Perfil lo
+  explican y no se ofrecen códigos (necesita supabase/v0.11; sin él, todo sigue igual).
 */
 'use strict';
 
-const VERSION = 'v0.24';
+const VERSION = 'v0.25';
 const NORMAS = 'v4 2026-12-25'; // versión de normas y privacidad que se acepta en el alta
 const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de espera para entrar
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
@@ -100,6 +102,7 @@ function traducir(m) {
   if (/should be different from the old/i.test(m)) return 'Esa ya es tu contraseña. Escribe una distinta';
   if (/Email not confirmed/i.test(m)) return 'Falta confirmar el email (revisa tu correo)';
   if (/Failed to fetch|NetworkError/i.test(m)) return 'Sin conexión. Prueba de nuevo en un momento';
+  if (/Database error saving new user/i.test(m)) return 'No se ha podido crear la cuenta. Vuelve a comprobar el código';
   if (/banned/i.test(m)) return 'Tu cuenta está suspendida.' + (CONTACTO ? ` Para conocer el motivo o recurrir, escribe a ${CONTACTO}` : '');
   return m;
 }
@@ -469,8 +472,20 @@ async function pedirEnlaceClave(email) {
 async function empezarAlta() {
   let hace = true;
   try { hace = await rpc('hace_falta_codigo'); } catch (e) { console.warn(e); }
+  const lleno = hace ? await cupoLleno() : null;
   if (!$('#alta') || $('#alta').hidden) return; // ha cambiado de pestaña mientras tanto
-  if (hace) altaCodigo(); else altaDatos(null);
+  if (lleno) altaLlena(lleno); else if (hace) altaCodigo(); else altaDatos(null);
+}
+
+// Texto «Ya somos 10…» si la prueba está completa; null si hay sitio (o falta supabase/v0.11)
+const cupoLleno = () => rpc('cupo_lleno').catch(() => null);
+
+function altaLlena(texto) {
+  $('#alta').innerHTML = `
+    <div class="tarjeta" role="status"><p><b>${esc(texto)}</b></p>
+      <p class="ayuda">Mientras tanto, los códigos de invitación están desactivados. Si quieres, te avisamos cuando se abra.</p></div>
+    <button type="button" class="boton ancho" id="b-sin-codigo">Avisadme cuando se abra</button>`;
+  $('#b-sin-codigo').onclick = altaSinCodigo;
 }
 
 // Envía un formulario: bloquea sus botones mientras tanto y muestra el error debajo
@@ -498,7 +513,11 @@ function altaCodigo(error = '') {
     const codigo = f.codigo.value.replace(/\s+/g, '').replace(/[‐‑–—]/g, '-').toUpperCase();
     enviar(f, async () => {
       const problema = await rpc('validar_codigo', { p_codigo: codigo });
-      if (problema) throw new Error(problema);
+      if (problema) {
+        const lleno = await cupoLleno();
+        if (lleno) return altaLlena(lleno);
+        throw new Error(problema);
+      }
       altaDatos(codigo);
     });
   };
@@ -1598,12 +1617,13 @@ async function pantallaCreditos() {
 /* ---------- mi cuenta ---------- */
 async function pantallaCuenta() {
   await recargarYo();
-  const [favs, invs, ajustes, esAdmin, recl] = await Promise.all([
+  const [favs, invs, ajustes, esAdmin, recl, lleno] = await Promise.all([
     q(sb.from('favoritos').select('articulo, a:articulos(id,titulo,estado)').eq('usuario', E.yo.id)),
     q(sb.from('invitaciones').select('*, u:perfiles!invitaciones_usado_por_fkey(nombre)').eq('creado_por', E.yo.id).order('creado', { ascending: false })),
     q(sb.from('ajustes').select('*').single()),
     rpc('soy_admin').catch(() => false),
     suspendida() ? rpc('mi_reclamacion', { p_articulo: null }).catch(() => null) : null,
+    cupoLleno(),
   ]);
   const y = E.yo, libres = y.creditos - y.retenidos;
   vista.innerHTML = `
@@ -1625,12 +1645,12 @@ async function pantallaCuenta() {
       ${E.instalar ? '<button class="boton" id="b-instalar">Instalar</button>' : ''}</div>`}
     <div id="push"></div>
     <h2>Invitar a un vecino</h2>
-    ${ajustes.invitacion_obligatoria ? '<p class="ayuda">Durante la prueba solo se entra con un código. Cada código sirve una vez y dura 24 horas.</p>' : ''}
+    ${lleno ? `<div class="tarjeta"><b>${esc(lleno)}</b><p class="ayuda">Por ahora los códigos de invitación están desactivados.</p></div>` : ajustes.invitacion_obligatoria ? '<p class="ayuda">Durante la prueba solo se entra con un código. Cada código sirve una vez y dura 24 horas.</p>' : ''}
     <ul class="lista">${invs.filter(i => i.usado_por || !i.caduca || new Date(i.caduca) > new Date() || new Date(i.caduca) > new Date(Date.now() - 7 * 864e5)).map(i => {
       const caducado = !i.usado_por && i.caduca && new Date(i.caduca) <= new Date();
-      return `<li class="fila"><span class="crece"><span class="codigo">${esc(i.codigo)}</span>${!i.usado_por && i.caduca && !caducado ? `<br><small class="tenue">vale hasta ${fechaHora(i.caduca)}</small>` : ''}</span>${i.usado_por ? `<small>usado por ${esc(i.u?.nombre)}</small>` : caducado ? '<small class="tenue">caducado</small>' : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`;
+      return `<li class="fila"><span class="crece"><span class="codigo">${esc(i.codigo)}</span>${!i.usado_por && i.caduca && !caducado ? `<br><small class="tenue">vale hasta ${fechaHora(i.caduca)}</small>` : ''}</span>${i.usado_por ? `<small>usado por ${esc(i.u?.nombre)}</small>` : caducado ? '<small class="tenue">caducado</small>' : lleno ? '<small class="tenue">desactivado</small>' : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`;
     }).join('')}</ul>
-    <div class="botones"><button class="boton secundario" id="b-inv">Crear código</button></div>
+    ${lleno ? '' : '<div class="botones"><button class="boton secundario" id="b-inv">Crear código</button></div>'}
     <h2>Favoritos</h2>
     ${favs.length ? `<ul class="lista">${favs.filter(f => f.a).map(f => `<li><a href="#/articulo/${f.a.id}">${esc(f.a.titulo)}</a> ${badge(f.a.estado)}</li>`).join('')}</ul>` : '<p class="tenue">Marca con el corazón lo que te interese y te avisaremos cuando esté libre.</p>'}
     <h2>Mis datos</h2>
@@ -1658,7 +1678,7 @@ async function pantallaCuenta() {
   pintarPush().catch(() => {});
   const brc = $('#b-reclamar');
   if (brc) brc.onclick = () => dialogoReclamar(null);
-  $('#b-inv').onclick = async () => { try { await rpc('crear_invitacion'); pantallaCuenta(); } catch (e) { fallo(e); } };
+  if (!lleno) $('#b-inv').onclick = async () => { try { await rpc('crear_invitacion'); pantallaCuenta(); } catch (e) { fallo(e); } };
   $$('[data-comp]').forEach(b => b.onclick = async () => {
     const codigo = b.dataset.comp, url = location.origin + location.pathname;
     const texto = `Te invito a Trukeka, para prestarnos puzzles y libros entre vecinos. Entra en ${url} y usa el código ${codigo} (vale 24 horas)`;
