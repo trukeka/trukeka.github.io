@@ -1,5 +1,5 @@
 /*
-  Trukeka · admin/admin.js · v0.05 · 2026-12-25
+  Trukeka · admin/admin.js · v0.06 · 2026-12-25
   Explicación: panel de administración. Entrada con email, contraseña y verificación en
   dos pasos (código de una app de autenticación; sesión propia, separada de la app) y pestañas: resumen, denuncias, usuarios, artículos, préstamos,
   invitaciones, créditos y registro. Todo pasa por funciones admin_* de Supabase, que
@@ -8,6 +8,7 @@
   eliminadas por inactividad.
   v0.03: lista de espera para entrar (emails de quien espera a que se abra el registro) en Invitaciones.
   v0.05: ojo para ver la contraseña.
+  v0.06: límite de personas durante la prueba, en Invitaciones (necesita supabase/v0.11).
 */
 'use strict';
 
@@ -556,22 +557,27 @@ Jose Luis Rivas, Trukeka
 Privacidad: ${APP}legal/privacidad.html`;
 
 async function pantallaInvitaciones() {
-  const [invs, r, lista] = await Promise.all([rpc('admin_invitaciones'), rpc('admin_resumen'), rpc('admin_lista_avisos')]);
+  const [invs, r, lista, cupo] = await Promise.all([rpc('admin_invitaciones'), rpc('admin_resumen'), rpc('admin_lista_avisos'),
+    rpc('admin_cupo').catch(() => null)]); // null = falta supabase/v0.11
+  const lleno = cupo && r.invitacion_obligatoria && cupo.ocupadas >= cupo.max;
   const tanda = lista.slice(0, TANDA).map(l => l.email);
-  const libres = invs.filter(i => !i.usado_por);  // incluye caducados (se borran a los 30 días)
+  const libres = invs.filter(i => !i.usado_por && !i.usado_en);  // incluye caducados (se borran a los 30 días)
   vista.innerHTML = `
     <h1>Invitaciones</h1>
     <label class="casilla"><input type="checkbox" id="obligatoria" ${r.invitacion_obligatoria ? 'checked' : ''}>
-      <span><b>Hace falta código para crear cuenta</b><br><small>Quítalo cuando abráis Trukeka a todo el pueblo.</small></span></label>
+      <span><b>Hace falta código para crear cuenta</b><br><small>Quítalo cuando abráis Trukeka a todo el pueblo.${cupo ? ' Sin código tampoco hay límite de personas.' : ''}</small></span></label>
+    ${cupo ? `<h2>Personas en la prueba: ${cupo.ocupadas} de ${cupo.max}</h2>
+    <p class="ayuda">${lleno ? '<b>Completa: los códigos están desactivados.</b> Sube el límite para que vuelvan a funcionar.' : 'Al llegar al límite se desactivan los códigos y todos reciben el aviso «Ya somos…».'}${cupo.fuera.length ? ` No cuentan: ${cupo.fuera.map(esc).join(', ')}.` : ''}</p>
+    <div class="buscar"><input type="number" id="n-cupo" min="1" value="${cupo.max}" aria-label="Límite de personas"><button class="boton secundario" id="b-cupo">Cambiar</button></div>` : ''}
     <div class="buscar" style="margin-top:1rem">
-      <input type="number" id="n-inv" min="1" max="20" value="5"><button class="boton secundario" id="b-crear">Crear códigos</button>
+      <input type="number" id="n-inv" min="1" max="20" value="5"><button class="boton secundario" id="b-crear" ${lleno ? 'disabled' : ''}>Crear códigos</button>
     </div>
     <h2>Sin usar</h2>
     <p class="ayuda">Los códigos que crean los usuarios duran 24 horas. Los que crea la administración no caducan.</p>
     ${libres.length ? `<ul class="lista">${libres.map(i => { const cad = i.caduca && new Date(i.caduca) <= new Date(); return `<li class="fila"><span class="crece"><span class="codigo">${esc(i.codigo)}</span><br><small class="tenue">de ${esc(i.creado_por || '—')} · ${fecha(i.creado)}${i.caduca ? (cad ? ' · caducado' : ` · vale hasta ${fechaHora(i.caduca)}`) : ' · no caduca'}</small></span>
-      ${cad ? '' : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`; }).join('')}</ul>` : '<p class="tenue">No hay códigos libres.</p>'}
+      ${cad || lleno ? '' : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`; }).join('')}</ul>` : '<p class="tenue">No hay códigos libres.</p>'}
     <h2>Usadas (${invs.length - libres.length})</h2>
-    <ul class="lista">${invs.filter(i => i.usado_por).map(i => `<li><b>${esc(i.usado_por)}</b> entró con <span class="codigo">${esc(i.codigo)}</span>
+    <ul class="lista">${invs.filter(i => i.usado_por || i.usado_en).map(i => `<li><b>${esc(i.usado_por || 'Una cuenta borrada')}</b> entró con <span class="codigo">${esc(i.codigo)}</span>
       <br><small class="tenue">código de ${esc(i.creado_por || '—')} · ${fecha(i.usado_en)}</small></li>`).join('')}</ul>
     <h2>Lista de espera para entrar (${lista.length})</h2>
     <p class="ayuda">Personas sin código que han confirmado su email y han pedido un único aviso cuando se abra el registro. No uses estos emails para nada más.</p>
@@ -598,8 +604,14 @@ async function pantallaInvitaciones() {
     $$('[data-quitar]').forEach(b => b.onclick = () => borrar([b.dataset.quitar], `¿Quitar ${b.dataset.quitar} de la lista?`));
   }
   $('#obligatoria').onchange = async e => {
-    try { await rpc('admin_invitacion_obligatoria', { p_si: e.target.checked }); aviso(e.target.checked ? 'Ahora hace falta código' : 'Registro libre activado'); }
+    try { await rpc('admin_invitacion_obligatoria', { p_si: e.target.checked }); aviso(e.target.checked ? 'Ahora hace falta código' : 'Registro libre activado'); pantallaInvitaciones().catch(fallo); }
     catch (err) { fallo(err); e.target.checked = !e.target.checked; }
+  };
+  if (cupo) $('#b-cupo').onclick = async () => {
+    const max = Number($('#n-cupo').value);
+    if (max === cupo.max) return;
+    if (r.invitacion_obligatoria && max <= cupo.ocupadas && !confirm(`Ya hay ${cupo.ocupadas}: se desactivarán los códigos y todos recibirán el aviso «Ya somos ${cupo.ocupadas}». ¿Seguir?`)) return;
+    try { await rpc('admin_cambiar_cupo', { p_max: max }); aviso('Límite cambiado'); pantallaInvitaciones().catch(fallo); } catch (e) { fallo(e); }
   };
   $('#b-crear').onclick = async () => {
     try { await rpc('admin_crear_invitaciones', { p_n: Number($('#n-inv').value) || 1 }); pantallaInvitaciones().catch(fallo); } catch (e) { fallo(e); }
