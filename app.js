@@ -29,6 +29,8 @@
   guardar la contraseña nueva; cancelar cierra la sesión.
   v0.25: límite de personas durante la prueba. Con el cupo lleno, el alta y el Perfil lo
   explican y no se ofrecen códigos (necesita supabase/v0.11; sin él, todo sigue igual).
+  Los códigos de invitación salen del Perfil a su propia pantalla (#/invitar): crear,
+  activos e histórico.
 */
 'use strict';
 
@@ -409,13 +411,13 @@ window.addEventListener('hashchange', () => {
 function enrutar() {
   const [r, id] = ruta();
   E.chatAbierto = null;
-  $$('#barra a').forEach(a => a.classList.toggle('activa', a.dataset.tab === r || (r === 'articulo' && a.dataset.tab === 'catalogo') || (r === 'chat' && a.dataset.tab === 'bandeja') || (r === 'creditos' && a.dataset.tab === 'cuenta')));
+  $$('#barra a').forEach(a => a.classList.toggle('activa', a.dataset.tab === r || (r === 'articulo' && a.dataset.tab === 'catalogo') || (r === 'chat' && a.dataset.tab === 'bandeja') || (['creditos', 'invitar'].includes(r) && a.dataset.tab === 'cuenta')));
   window.scrollTo(0, 0);
   const pantallas = {
     catalogo: pantallaCatalogo, articulo: () => pantallaArticulo(id), publicar: () => pantallaPublicar(null),
     editar: () => pantallaPublicar(id), prestamos: pantallaPrestamos, bandeja: pantallaBandeja,
     chat: () => pantallaChat(id), avisos: pantallaAvisos, perfil: () => pantallaPerfil(id),
-    cuenta: pantallaCuenta, creditos: pantallaCreditos,
+    cuenta: pantallaCuenta, creditos: pantallaCreditos, invitar: pantallaInvitar,
     'enlace-caducado': pantallaEnlaceCaducado,
   };
   (pantallas[r] || pantallaCatalogo)().catch(fallo);
@@ -502,7 +504,7 @@ function altaCodigo(error = '') {
     <form id="f-codigo">
       <label for="a-codigo">Código de invitación</label>
       <input type="text" id="a-codigo" name="codigo" placeholder="TK-XXXXXXXX" maxlength="20" autocapitalize="characters" autocomplete="off" spellcheck="false" required>
-      <p class="ayuda">Te lo da un vecino que ya usa Trukeka, desde su Perfil.</p>
+      <p class="ayuda">Te lo da un vecino que ya usa Trukeka, desde su Perfil, en «Invita a un vecino».</p>
       <p class="error" role="alert" ${error ? '' : 'hidden'}>${esc(error)}</p>
       <div class="botones"><button class="boton ancho">Continuar</button></div>
       <button type="button" class="boton discreto ancho" id="b-sin-codigo">No tengo código</button>
@@ -1614,16 +1616,49 @@ async function pantallaCreditos() {
     ${movs.length === 200 ? '<p class="ayuda">Se muestran los 200 últimos.</p>' : ''}`;
 }
 
+/* ---------- invitar a un vecino ---------- */
+async function pantallaInvitar() {
+  const [invs, ajustes, lleno] = await Promise.all([
+    q(sb.from('invitaciones').select('*, u:perfiles!invitaciones_usado_por_fkey(nombre)').eq('creado_por', E.yo.id).order('creado', { ascending: false })),
+    q(sb.from('ajustes').select('*').single()),
+    cupoLleno(),
+  ]);
+  // Si quien lo usó borró su cuenta, usado_por queda vacío y usado_en se conserva
+  const usado = i => i.usado_por || i.usado_en;
+  const activo = i => !usado(i) && (!i.caduca || new Date(i.caduca) > new Date());
+  const activos = invs.filter(activo), historico = invs.filter(i => !activo(i));
+  vista.innerHTML = `
+    <h1>Invita a un vecino</h1>
+    ${lleno ? `<div class="tarjeta"><b>${esc(lleno)}</b><p class="ayuda">Por ahora los códigos de invitación están desactivados.</p></div>`
+      : `<p class="ayuda">${ajustes.invitacion_obligatoria ? 'Durante la prueba solo se entra con un código. ' : ''}Cada código sirve para una sola persona y dura 24 horas.</p>
+    <div class="botones"><button class="boton ancho" id="b-inv">Crear código</button></div>`}
+    ${activos.length ? `<h2>${lleno ? 'Sin usar' : 'Activos'}</h2>
+    <ul class="lista">${activos.map(i => `<li class="fila"><span class="crece"><span class="codigo">${esc(i.codigo)}</span><br><small class="tenue">${i.caduca ? `vale hasta ${fechaHora(i.caduca)}` : 'no caduca'}</small></span>${lleno ? '<small class="tenue">desactivado</small>' : `<button class="boton secundario peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`).join('')}</ul>` : ''}
+    <h2>Histórico</h2>
+    ${historico.length ? `<ul class="lista">${historico.map(i => `<li><span class="codigo">${esc(i.codigo)}</span><br><small class="tenue">${usado(i) ? `usado por ${esc(i.u?.nombre || 'una cuenta borrada')}${i.usado_en ? ` · ${fechaHora(i.usado_en)}` : ''}` : `caducado · ${fechaHora(i.caduca)}`}</small></li>`).join('')}</ul>` : '<p class="tenue">Aquí verás los códigos usados y caducados.</p>'}`;
+  if (!lleno) $('#b-inv').onclick = async ev => {
+    const b = ev.currentTarget;
+    b.disabled = true;
+    try { await rpc('crear_invitacion'); await pantallaInvitar(); } catch (e) { fallo(e); b.disabled = false; }
+  };
+  $$('[data-comp]').forEach(b => b.onclick = async () => {
+    const codigo = b.dataset.comp, url = location.origin + location.pathname;
+    const plazo = activos.find(i => i.codigo === codigo).caduca ? ' (vale 24 horas)' : '';
+    const texto = `Te invito a Trukeka, para prestarnos puzzles y libros entre vecinos. Entra en ${url} y usa el código ${codigo}${plazo}`;
+    try {
+      if (navigator.share) await navigator.share({ title: 'Trukeka', text: texto });
+      else { await navigator.clipboard.writeText(texto); aviso('Invitación copiada'); }
+    } catch (e) { /* cancelado */ }
+  });
+}
+
 /* ---------- mi cuenta ---------- */
 async function pantallaCuenta() {
   await recargarYo();
-  const [favs, invs, ajustes, esAdmin, recl, lleno] = await Promise.all([
+  const [favs, esAdmin, recl] = await Promise.all([
     q(sb.from('favoritos').select('articulo, a:articulos(id,titulo,estado)').eq('usuario', E.yo.id)),
-    q(sb.from('invitaciones').select('*, u:perfiles!invitaciones_usado_por_fkey(nombre)').eq('creado_por', E.yo.id).order('creado', { ascending: false })),
-    q(sb.from('ajustes').select('*').single()),
     rpc('soy_admin').catch(() => false),
     suspendida() ? rpc('mi_reclamacion', { p_articulo: null }).catch(() => null) : null,
-    cupoLleno(),
   ]);
   const y = E.yo, libres = y.creditos - y.retenidos;
   vista.innerHTML = `
@@ -1644,13 +1679,7 @@ async function pantallaCuenta() {
       <p class="ayuda">${esIOS ? 'En Safari, pulsa Compartir y luego «Añadir a pantalla de inicio».' : 'Se abrirá como una app, sin barra del navegador.'}</p>
       ${E.instalar ? '<button class="boton" id="b-instalar">Instalar</button>' : ''}</div>`}
     <div id="push"></div>
-    <h2>Invitar a un vecino</h2>
-    ${lleno ? `<div class="tarjeta"><b>${esc(lleno)}</b><p class="ayuda">Por ahora los códigos de invitación están desactivados.</p></div>` : ajustes.invitacion_obligatoria ? '<p class="ayuda">Durante la prueba solo se entra con un código. Cada código sirve una vez y dura 24 horas.</p>' : ''}
-    <ul class="lista">${invs.filter(i => i.usado_por || !i.caduca || new Date(i.caduca) > new Date() || new Date(i.caduca) > new Date(Date.now() - 7 * 864e5)).map(i => {
-      const caducado = !i.usado_por && i.caduca && new Date(i.caduca) <= new Date();
-      return `<li class="fila"><span class="crece"><span class="codigo">${esc(i.codigo)}</span>${!i.usado_por && i.caduca && !caducado ? `<br><small class="tenue">vale hasta ${fechaHora(i.caduca)}</small>` : ''}</span>${i.usado_por ? `<small>usado por ${esc(i.u?.nombre)}</small>` : caducado ? '<small class="tenue">caducado</small>' : lleno ? '<small class="tenue">desactivado</small>' : `<button class="boton discreto peque" data-comp="${esc(i.codigo)}">Compartir</button>`}</li>`;
-    }).join('')}</ul>
-    ${lleno ? '' : '<div class="botones"><button class="boton secundario" id="b-inv">Crear código</button></div>'}
+    <div class="botones"><a class="boton secundario ancho" href="#/invitar">Invita a un vecino</a></div>
     <h2>Favoritos</h2>
     ${favs.length ? `<ul class="lista">${favs.filter(f => f.a).map(f => `<li><a href="#/articulo/${f.a.id}">${esc(f.a.titulo)}</a> ${badge(f.a.estado)}</li>`).join('')}</ul>` : '<p class="tenue">Marca con el corazón lo que te interese y te avisaremos cuando esté libre.</p>'}
     <h2>Mis datos</h2>
@@ -1678,15 +1707,6 @@ async function pantallaCuenta() {
   pintarPush().catch(() => {});
   const brc = $('#b-reclamar');
   if (brc) brc.onclick = () => dialogoReclamar(null);
-  if (!lleno) $('#b-inv').onclick = async () => { try { await rpc('crear_invitacion'); pantallaCuenta(); } catch (e) { fallo(e); } };
-  $$('[data-comp]').forEach(b => b.onclick = async () => {
-    const codigo = b.dataset.comp, url = location.origin + location.pathname;
-    const texto = `Te invito a Trukeka, para prestarnos puzzles y libros entre vecinos. Entra en ${url} y usa el código ${codigo} (vale 24 horas)`;
-    try {
-      if (navigator.share) await navigator.share({ title: 'Trukeka', text: texto });
-      else { await navigator.clipboard.writeText(texto); aviso('Invitación copiada'); }
-    } catch (e) { /* cancelado */ }
-  });
   const bi = $('#b-instalar');
   if (bi) bi.onclick = async () => { E.instalar.prompt(); await E.instalar.userChoice; E.instalar = null; pantallaCuenta(); };
   $('#f-datos').onsubmit = async ev => {
