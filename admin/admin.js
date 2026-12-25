@@ -7,7 +7,7 @@
   en dos pasos (aal2) y anotan cada decisión. Al abrirse, borra las fotos de cuentas
   eliminadas por inactividad.
   v0.03: lista de espera para entrar (emails de quien espera a que se abra el registro) en Invitaciones.
-  v0.05: botón «Ver» en la contraseña.
+  v0.05: ojo para ver la contraseña.
 */
 'use strict';
 
@@ -21,17 +21,18 @@ const vista = $('#vista');
 const APP = location.origin + location.pathname.replace(/admin\/?(index\.html)?$/, '');
 
 /* ---------- utilidades ---------- */
-// Campo de contraseña con botón para verla mientras se escribe
+// Campo de contraseña con un ojo para verla mientras se escribe
 function campoClave(atributos) {
-  return `<div class="campo-clave"><input type="password" name="clave" autocapitalize="none" autocorrect="off" spellcheck="false" ${atributos} required><button type="button" class="ver-clave" aria-label="Ver la contraseña">Ver</button></div>`;
+  return `<div class="campo-clave"><input type="password" name="clave" autocapitalize="none" autocorrect="off" spellcheck="false" ${atributos} required><button type="button" class="ver-clave" aria-label="Ver la contraseña"><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/><path class="tachado" d="M4 4l16 16"/></svg></button></div>`;
 }
 function verClave(boton, ver) {
   boton.previousElementSibling.type = ver ? 'text' : 'password';
-  boton.textContent = ver ? 'Ocultar' : 'Ver';
+  boton.classList.toggle('viendo', ver);
   boton.setAttribute('aria-label', ver ? 'Ocultar la contraseña' : 'Ver la contraseña');
 }
 document.addEventListener('click', e => {
-  if (e.target.matches('.ver-clave')) verClave(e.target, e.target.previousElementSibling.type === 'password');
+  const boton = e.target.closest('.ver-clave');
+  if (boton) verClave(boton, boton.previousElementSibling.type === 'password');
 });
 // Al enviar se vuelve a ocultar, para que el móvil la reconozca y ofrezca guardarla
 document.addEventListener('submit', e => $$('.ver-clave', e.target).forEach(b => verClave(b, false)), true);

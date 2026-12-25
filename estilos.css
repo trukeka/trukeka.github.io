@@ -5,7 +5,7 @@
   v0.02: casilla de aceptación del alta y enlaces legales.
   v0.03: franja de cuenta suspendida.
   v0.04: foto completa en la ficha y visor a pantalla completa con zoom.
-  v0.05: botón «Ver» dentro del campo de contraseña.
+  v0.05: ojo dentro del campo de contraseña.
 */
 :root {
   --hueso: #F5F3EE;
@@ -81,8 +81,10 @@ input[type=text], input[type=email], input[type=password], input[type=number], i
 }
 textarea { min-height: 90px; resize: vertical; }
 .campo-clave { position: relative; }
-.campo-clave input { padding-right: 5.2rem; }
-.ver-clave { position: absolute; right: 0; top: 0; bottom: 0; padding: 0 .9rem; border: 0; background: none; color: var(--salvia); font: inherit; font-size: .9rem; cursor: pointer; }
+.campo-clave input { padding-right: 3.2rem; }
+.ver-clave { position: absolute; right: 0; top: 0; bottom: 0; padding: 0 .9rem; border: 0; background: none; color: var(--piedra); cursor: pointer; line-height: 0; }
+.ver-clave .tachado { display: none; }
+.ver-clave.viendo .tachado { display: inline; }
 label.casilla { display: flex; gap: .6rem; align-items: flex-start; margin: 1rem 0 .3rem; line-height: 1.4; }
 label.casilla input { width: 22px; height: 22px; flex: none; margin: 0; accent-color: var(--salvia); }
 .enlaces-legales { text-align: center; margin-top: 1.2rem; }
