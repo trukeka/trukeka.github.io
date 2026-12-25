@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.20 · 2026-12-25
+  Trukeka · app.js · v0.21 · 2026-12-25
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -21,12 +21,13 @@
   con un código que le llega por correo
   (necesita supabase/migracion-v0.08.sql y la función «lista-avisos»).
   v0.19 y v0.20: al escribir el email y al pedir el código se avisa de mirar en spam.
+  v0.21: la lista de quien no tiene código se llama «lista de espera» (en el código, lista de avisos).
 */
 'use strict';
 
-const VERSION = 'v0.20';
+const VERSION = 'v0.21';
 const NORMAS = 'v4 2026-12-25'; // versión de normas y privacidad que se acepta en el alta
-const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de avisos
+const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de espera para entrar
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
 const sb = supabase.createClient(TRUKEKA.SUPABASE_URL, TRUKEKA.SUPABASE_KEY, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
@@ -527,7 +528,7 @@ function altaSinCodigo() {
         <p class="tarjeta"><b>¿No lo ves? Mira en spam o correo no deseado.</b> En Hotmail y Outlook suele llegar ahí. Si está en spam, márcalo como «No es spam» para que también te llegue el aviso de apertura.</p>
         <label for="a-confirmar">Código del correo</label>
         <input type="text" id="a-confirmar" name="codigo" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" title="6 cifras" required>
-        <p class="ayuda">Vale 30 minutos. Hasta que lo confirmes no estás en la lista.</p>
+        <p class="ayuda">Vale 30 minutos. Hasta que lo confirmes no estás en la lista de espera.</p>
         <p class="error" role="alert" hidden></p>
         <div class="botones"><button class="boton ancho">Confirmar</button></div>
         <div class="botones">
@@ -542,7 +543,7 @@ function altaSinCodigo() {
       enviar(fc, async () => {
         const problema = await rpc('confirmar_aviso', { p_email: email, p_codigo: fc.codigo.value.trim() });
         if (problema) throw new Error(problema);
-        hecho('Email confirmado. Te escribiremos cuando se abra el registro. Si cambias de idea, vuelve a «No tengo código» y quita tu email de la lista.');
+        hecho('Email confirmado: ya estás en la lista de espera. Te escribiremos cuando se abra el registro. Si cambias de idea, vuelve a «No tengo código» y quita tu email de la lista.');
       });
     };
     $('#b-reenviar').onclick = () => enviar(fc, async () => { await enviarCodigoAviso(email); fc.codigo.value = ''; aviso('Te hemos enviado otro código'); });
@@ -561,7 +562,7 @@ function altaSinCodigo() {
     if (!f.email.reportValidity()) return;
     enviar(f, async () => {
       await rpc('quitarme_aviso', { p_email: f.email.value.trim() });
-      hecho('Hecho. Si tu email estaba en la lista, ya está borrado.');
+      hecho('Hecho. Si tu email estaba en la lista de espera, ya está borrado.');
     });
   };
 }

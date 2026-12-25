@@ -1,12 +1,12 @@
 /*
-  Trukeka · admin/admin.js · v0.03 · 2026-12-25
+  Trukeka · admin/admin.js · v0.04 · 2026-12-25
   Explicación: panel de administración. Entrada con email, contraseña y verificación en
   dos pasos (código de una app de autenticación; sesión propia, separada de la app) y pestañas: resumen, denuncias, usuarios, artículos, préstamos,
   invitaciones, créditos y registro. Todo pasa por funciones admin_* de Supabase, que
   comprueban en el servidor que la cuenta es administradora, que ha pasado la verificación
   en dos pasos (aal2) y anotan cada decisión. Al abrirse, borra las fotos de cuentas
   eliminadas por inactividad.
-  v0.03: lista de avisos (emails de quien espera a que se abra el registro) en Invitaciones.
+  v0.03: lista de espera para entrar (emails de quien espera a que se abra el registro) en Invitaciones.
 */
 'use strict';
 
@@ -64,7 +64,7 @@ const TXT_MOV = { bienvenida: 'Bienvenida', fianza: 'Fianza retenida', liberacio
 const ACCION = { ocultar: 'Ocultar artículo', mostrar: 'Mostrar artículo', suspender: 'Suspender', bloquear: 'Bloquear', levantar_suspension: 'Levantar suspensión',
   resolver_denuncia: 'Resolver denuncia', ver_chat: 'Leer conversación denunciada', ajustar_creditos: 'Ajustar créditos',
   crear_invitaciones: 'Crear invitaciones', ajuste: 'Cambiar ajuste', borrado_inactividad: 'Cuenta borrada por inactividad',
-  borrar_avisos: 'Borrar de la lista de avisos' };
+  borrar_avisos: 'Borrar de la lista de espera para entrar' };
 
 // Hoja inferior con un formulario (misma idea que en la app)
 function hoja(html, alEnviar) {
@@ -534,7 +534,7 @@ const TEXTO_AVISO = `Hola:
 Pediste que te avisáramos cuando se abriera Trukeka, la app para prestarnos puzzles y libros entre vecinos. Ya puedes crear tu cuenta sin invitación:
 ${APP}
 
-Este es el único correo de la lista de avisos: después de enviarlo borramos tu email de ella. Si tienes alguna duda sobre tus datos, escribe a ${CONTACTO}.
+Este es el único correo de la lista de espera: después de enviarlo borramos tu email de ella. Si tienes alguna duda sobre tus datos, escribe a ${CONTACTO}.
 
 Jose Luis Rivas, Trukeka
 Privacidad: ${APP}legal/privacidad.html`;
@@ -557,7 +557,7 @@ async function pantallaInvitaciones() {
     <h2>Usadas (${invs.length - libres.length})</h2>
     <ul class="lista">${invs.filter(i => i.usado_por).map(i => `<li><b>${esc(i.usado_por)}</b> entró con <span class="codigo">${esc(i.codigo)}</span>
       <br><small class="tenue">código de ${esc(i.creado_por || '—')} · ${fecha(i.usado_en)}</small></li>`).join('')}</ul>
-    <h2>Lista de avisos (${lista.length})</h2>
+    <h2>Lista de espera para entrar (${lista.length})</h2>
     <p class="ayuda">Personas sin código que han confirmado su email y han pedido un único aviso cuando se abra el registro. No uses estos emails para nada más.</p>
     ${lista.length ? `<ol class="ayuda">
       <li>Quita arriba la casilla del código, para que ya puedan entrar.</li>
