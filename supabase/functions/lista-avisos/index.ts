@@ -1,5 +1,5 @@
 /*
-  Trukeka · supabase/functions/lista-avisos/index.ts · v0.02 · 2026-12-25
+  Trukeka · supabase/functions/lista-avisos/index.ts · v0.03 · 2026-12-27
   Explicación: envía por correo el código para confirmar el email de la lista de avisos.
   Solo recibe un vale de un solo uso que da la base de datos (apuntarme_aviso) después de
   aplicar los límites: con él la base entrega el email y el código. Así nadie puede usarla
@@ -68,7 +68,6 @@ Escríbelo en la pantalla donde lo pediste. Es válido durante 30 minutos.
 Si no lo has pedido tú, no hagas nada, el email se borra en un día.
 
 Un saludo.
-Jose.
 
 Trukeka, préstamo de puzzles y libros entre vecinos
 Privacidad: ${ORIGEN}/legal/privacidad.html#lista`,

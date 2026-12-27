@@ -1,5 +1,5 @@
 /*
-  Trukeka · admin/admin.js · v0.06 · 2026-12-25
+  Trukeka · admin/admin.js · v0.07 · 2026-12-27
   Explicación: panel de administración. Entrada con email, contraseña y verificación en
   dos pasos (código de una app de autenticación; sesión propia, separada de la app) y pestañas: resumen, denuncias, usuarios, artículos, préstamos,
   invitaciones, créditos y registro. Todo pasa por funciones admin_* de Supabase, que
@@ -9,6 +9,7 @@
   v0.03: lista de espera para entrar (emails de quien espera a que se abra el registro) en Invitaciones.
   v0.05: ojo para ver la contraseña.
   v0.06: límite de personas durante la prueba, en Invitaciones (necesita supabase/v0.11).
+  v0.07: mensajes del formulario de contacto, que se responden por email (necesita supabase/v0.12).
 */
 'use strict';
 
@@ -121,6 +122,7 @@ async function iniciar() {
   }
   $('#cabecera').hidden = false; $('#pestanas').hidden = false;
   contarDenuncias();
+  contarMensajes().catch(() => {}); // falla si falta supabase/v0.12
   limpiarFotos();
   enrutar();
 }
@@ -247,7 +249,7 @@ async function contarDenuncias() {
 
 /* ---------- enrutado ---------- */
 const PANTALLAS = {
-  resumen: pantallaResumen, denuncias: pantallaDenuncias, usuarios: pantallaUsuarios, articulos: pantallaArticulos,
+  resumen: pantallaResumen, denuncias: pantallaDenuncias, mensajes: pantallaMensajes, usuarios: pantallaUsuarios, articulos: pantallaArticulos,
   prestamos: pantallaPrestamos, invitaciones: pantallaInvitaciones, creditos: pantallaCreditos, registro: pantallaRegistro,
 };
 function enrutar() {
@@ -389,6 +391,48 @@ function resolver(d) {
   });
   const ponerDias = () => { $('#dias-caja', f).hidden = f.decision.value !== 'suspender'; };
   $$('[name=decision]', f).forEach(r => r.onchange = ponerDias); ponerDias();
+}
+
+/* ---------- mensajes de contacto ---------- */
+const MOTIVO_CONTACTO = { duda: 'Duda', fallo: 'Algo no funciona', sugerencia: 'Sugerencia', otro: 'Otro asunto' };
+let verAtendidos = false;
+async function contarMensajes() {
+  const lista = await rpc('admin_contactos');
+  const n = lista.filter(m => !m.atendido_en).length, el = $('#n-mensajes');
+  el.hidden = !n; el.textContent = n;
+  return lista;
+}
+// Abre el correo con la respuesta empezada y el mensaje original citado
+function enlaceRespuesta(m) {
+  const cita = (m.texto.length > 600 ? m.texto.slice(0, 600) + '…' : m.texto).split('\n').map(l => '> ' + l).join('\n');
+  const cuerpo = `Hola, ${m.nombre}:\n\n\n\nUn saludo.\nTrukeka\n\nTu mensaje del ${fecha(m.creado)}:\n${cita}`;
+  return `mailto:${encodeURIComponent(m.email).replace('%40', '@')}?subject=${encodeURIComponent('Tu mensaje a Trukeka')}&body=${encodeURIComponent(cuerpo.replace(/\n/g, '\r\n'))}`;
+}
+async function pantallaMensajes() {
+  const lista = await contarMensajes();
+  const pend = lista.filter(m => !m.atendido_en).length;
+  const ver = lista.filter(m => !!m.atendido_en === verAtendidos);
+  vista.innerHTML = `
+    <h1>Mensajes</h1>
+    <div class="segmentos">
+      <label><input type="radio" name="fm" value="" ${verAtendidos ? '' : 'checked'}><span>Pendientes (${pend})</span></label>
+      <label><input type="radio" name="fm" value="1" ${verAtendidos ? 'checked' : ''}><span>Atendidos</span></label>
+    </div>
+    <p class="ayuda">«Responder» abre tu correo. Comprueba que sale desde la cuenta de Trukeka y no desde la tuya; al terminar, marca el mensaje como atendido. Se borra un año después.</p>
+    ${ver.length ? ver.map(m => `<div class="tarjeta ficha">
+      <div class="cab"><span class="chip">${MOTIVO_CONTACTO[m.motivo]}</span><b>${esc(m.nombre)}</b></div>
+      <div class="meta">${fechaHora(m.creado)} · ${esc(m.email || 'sin email')}${m.version ? ` · app ${esc(m.version)}` : ''}${m.atendido_en ? ` · atendido ${fechaHora(m.atendido_en)}` : ''}</div>
+      <div class="motivo">${esc(m.texto)}</div>
+      <div class="botones">
+        ${m.email ? `<a class="boton peque" href="${esc(enlaceRespuesta(m))}">Responder</a>` : ''}
+        <button class="boton secundario peque" data-atender="${m.id}">${m.atendido_en ? 'Volver a pendientes' : 'Marcar atendido'}</button>
+      </div></div>`).join('') : '<p class="vacio">No hay mensajes aquí.</p>'}`;
+  $$('[name=fm]').forEach(r => r.onchange = () => { verAtendidos = !!r.value; pantallaMensajes().catch(fallo); });
+  $$('[data-atender]').forEach(b => b.onclick = async () => {
+    b.disabled = true;
+    try { await rpc('admin_contacto_atendido', { p_id: Number(b.dataset.atender), p_atendido: !verAtendidos }); await pantallaMensajes(); }
+    catch (e) { fallo(e); b.disabled = false; }
+  });
 }
 
 /* ---------- usuarios ---------- */
@@ -553,7 +597,7 @@ ${APP}
 
 Este es el único correo de la lista de espera: después de enviarlo borramos tu email de ella. Si tienes alguna duda sobre tus datos, escribe a ${CONTACTO}.
 
-Jose Luis Rivas, Trukeka
+Trukeka
 Privacidad: ${APP}legal/privacidad.html`;
 
 async function pantallaInvitaciones() {

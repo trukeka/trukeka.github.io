@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.25 · 2026-12-25
+  Trukeka · app.js · v0.26 · 2026-12-27
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -31,11 +31,13 @@
   explican y no se ofrecen códigos (necesita supabase/v0.11; sin él, todo sigue igual).
   Los códigos de invitación salen del Perfil a su propia pantalla (#/invitar): crear,
   activos e histórico. Un solo código activo por persona.
+  v0.26: formulario de contacto (#/contacto). Los mensajes llegan al panel de
+  administración y se responden por email (necesita supabase/v0.12).
 */
 'use strict';
 
-const VERSION = 'v0.25';
-const NORMAS = 'v4 2026-12-25'; // versión de normas y privacidad que se acepta en el alta
+const VERSION = 'v0.26';
+const NORMAS = 'v5 2026-12-27'; // versión de normas y privacidad que se acepta en el alta
 const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de espera para entrar
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
 // Enlace del correo de recuperación: Supabase vuelve con #access_token=…&type=recovery o, si
@@ -411,13 +413,13 @@ window.addEventListener('hashchange', () => {
 function enrutar() {
   const [r, id] = ruta();
   E.chatAbierto = null;
-  $$('#barra a').forEach(a => a.classList.toggle('activa', a.dataset.tab === r || (r === 'articulo' && a.dataset.tab === 'catalogo') || (r === 'chat' && a.dataset.tab === 'bandeja') || (['creditos', 'invitar'].includes(r) && a.dataset.tab === 'cuenta')));
+  $$('#barra a').forEach(a => a.classList.toggle('activa', a.dataset.tab === r || (r === 'articulo' && a.dataset.tab === 'catalogo') || (r === 'chat' && a.dataset.tab === 'bandeja') || (['creditos', 'invitar', 'contacto'].includes(r) && a.dataset.tab === 'cuenta')));
   window.scrollTo(0, 0);
   const pantallas = {
     catalogo: pantallaCatalogo, articulo: () => pantallaArticulo(id), publicar: () => pantallaPublicar(null),
     editar: () => pantallaPublicar(id), prestamos: pantallaPrestamos, bandeja: pantallaBandeja,
     chat: () => pantallaChat(id), avisos: pantallaAvisos, perfil: () => pantallaPerfil(id),
-    cuenta: pantallaCuenta, creditos: pantallaCreditos, invitar: pantallaInvitar,
+    cuenta: pantallaCuenta, creditos: pantallaCreditos, invitar: pantallaInvitar, contacto: pantallaContacto,
     'enlace-caducado': pantallaEnlaceCaducado,
   };
   (pantallas[r] || pantallaCatalogo)().catch(fallo);
@@ -1652,6 +1654,37 @@ async function pantallaInvitar() {
   });
 }
 
+/* ---------- contacto ---------- */
+const MOTIVOS_CONTACTO = { duda: 'Tengo una duda', fallo: 'Algo no funciona', sugerencia: 'Tengo una sugerencia', otro: 'Otro asunto' };
+async function pantallaContacto() {
+  const email = E.sesion?.user?.email || '';
+  vista.innerHTML = `
+    <h1>Contacto</h1>
+    <form id="f-contacto">
+      <label for="c-motivo">Asunto</label>
+      <select id="c-motivo" name="motivo" required><option value="">Elige uno</option>${Object.entries(MOTIVOS_CONTACTO).map(([v, t]) => `<option value="${v}">${t}</option>`).join('')}</select>
+      <label for="c-texto">Mensaje</label>
+      <textarea id="c-texto" name="texto" rows="6" minlength="3" maxlength="2000" required></textarea>
+      <p class="ayuda" id="c-pista" hidden>Cuéntanos qué hacías y qué ha pasado.</p>
+      <p class="ayuda">Te responderemos a <b>${esc(email)}</b>, normalmente en 7 días. Mira también en spam.</p>
+      <div class="botones"><button class="boton ancho">Enviar</button></div>
+    </form>
+    <p class="ayuda">Para avisar de un artículo, una persona o una conversación, usa su botón «Denunciar».${CONTACTO ? ` Si lo prefieres, escribe a <a href="mailto:${esc(CONTACTO)}">${esc(CONTACTO)}</a>.` : ''} <a href="legal/privacidad.html">Privacidad</a></p>`;
+  const f = $('#f-contacto');
+  f.motivo.onchange = () => { $('#c-pista').hidden = f.motivo.value !== 'fallo'; };
+  f.onsubmit = async ev => {
+    ev.preventDefault();
+    const b = $('.boton', f); b.disabled = true;
+    try {
+      await rpc('contactar', { p_motivo: f.motivo.value, p_texto: f.texto.value.trim(), p_version: VERSION });
+      if (ruta()[0] !== 'contacto') return aviso('Mensaje enviado');
+      vista.innerHTML = `<h1>Mensaje enviado</h1><div class="tarjeta"><p>Gracias por escribirnos. Te responderemos a <b>${esc(email)}</b>.</p></div>
+        <div class="botones"><a class="boton secundario ancho" href="#/cuenta">Volver al perfil</a></div>`;
+      window.scrollTo(0, 0);
+    } catch (e) { fallo(e); b.disabled = false; }
+  };
+}
+
 /* ---------- mi cuenta ---------- */
 async function pantallaCuenta() {
   await recargarYo();
@@ -1699,7 +1732,7 @@ async function pantallaCuenta() {
     <ul class="lista">
       <li><a href="legal/normas.html">Normas de uso</a></li>
       <li><a href="legal/privacidad.html">Política de privacidad</a></li>
-      <li><a href="legal/contacto.html">Contacto y soporte</a></li>
+      <li><a href="#/contacto">Contacto</a></li>
     </ul>
     ${esAdmin ? '<h2>Administración</h2><ul class="lista"><li><a href="admin/">Panel de administración</a></li></ul>' : ''}
     <div class="botones"><button class="boton peligro ancho" id="b-borrar">Borrar mi cuenta</button></div>
