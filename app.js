@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.27 · 2026-12-28
+  Trukeka · app.js · v0.28 · 2026-12-28
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -35,11 +35,12 @@
   administración (necesita supabase/v0.12).
   v0.27: en Contacto se ven los mensajes enviados y su respuesta, que llega con un aviso
   (necesita supabase/v0.13).
+  v0.28: cada consulta de contacto es una conversación y se puede contestar (necesita supabase/v0.14).
 */
 'use strict';
 
-const VERSION = 'v0.27';
-const NORMAS = 'v6 2026-12-28'; // versión de normas y privacidad que se acepta en el alta
+const VERSION = 'v0.28';
+const NORMAS = 'v7 2026-12-28'; // versión de normas y privacidad que se acepta en el alta
 const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de espera para entrar
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
 // Enlace del correo de recuperación: Supabase vuelve con #access_token=…&type=recovery o, si
@@ -1658,6 +1659,18 @@ async function pantallaInvitar() {
 
 /* ---------- contacto ---------- */
 const MOTIVOS_CONTACTO = { duda: 'Tengo una duda', fallo: 'Algo no funciona', sugerencia: 'Tengo una sugerencia', otro: 'Otro asunto' };
+function fichaConsulta(m) {
+  const estado = m.atendido_en ? 'Cerrada' : m.respondida ? 'Respondida' : 'Pendiente';
+  const linea = x => `<div class="${x.de_admin ? 'respuesta' : 'propio'}"><small class="tenue">${x.de_admin ? 'Trukeka' : 'Tú'} · ${fechaHora(x.creado)}</small><p class="texto">${esc(x.texto)}</p></div>`;
+  return `<details class="tarjeta contacto" data-id="${m.id}" ${m.atendido_en ? '' : 'open'}>
+    <summary><span class="chip">${estado}</span> <b>${MOTIVOS_CONTACTO[m.motivo]}</b> <small class="tenue">${fechaHora(m.ultimo)}</small></summary>
+    ${linea(m)}${m.mensajes.map(linea).join('')}
+    <form class="f-seguir" data-id="${m.id}">
+      <label for="seguir-${m.id}">${m.atendido_en ? 'Escribe para reabrirla' : m.respondida ? 'Contestar' : 'Añadir algo más'}</label>
+      <textarea id="seguir-${m.id}" name="texto" rows="2" minlength="3" maxlength="2000" required></textarea>
+      <div class="botones"><button class="boton secundario peque">Enviar</button></div>
+    </form></details>`;
+}
 async function pantallaContacto(ir) {
   const mios = await rpc('mis_contactos').catch(e => { console.warn(e); return null; }); // null = no se han podido leer
   vista.innerHTML = `
@@ -1672,13 +1685,22 @@ async function pantallaContacto(ir) {
       <div class="botones"><button class="boton ancho">Enviar</button></div>
     </form>
     <p class="ayuda">Para avisar de un artículo, una persona o una conversación, usa su botón «Denunciar».${CONTACTO ? ` Si lo prefieres, escribe a <a href="mailto:${esc(CONTACTO)}">${esc(CONTACTO)}</a>.` : ''} <a href="legal/privacidad.html">Privacidad</a></p>
-    <h2>Tus mensajes</h2>
-    ${!mios ? '<p class="tenue">No se han podido cargar. Prueba más tarde.</p>' : mios.length ? mios.map(m => `<div class="tarjeta contacto">
-      <p><span class="chip">${m.respuesta ? 'Respondido' : m.atendido_en ? 'Leído' : 'Pendiente'}</span> <b>${MOTIVOS_CONTACTO[m.motivo]}</b> <small class="tenue">${fechaHora(m.creado)}</small></p>
-      <p class="texto">${esc(m.texto)}</p>
-      ${m.respuesta ? `<div class="respuesta"><small class="tenue">Trukeka · ${fechaHora(m.atendido_en)}</small><p class="texto">${esc(m.respuesta)}</p></div>` : ''}
-    </div>`).join('') : '<p class="tenue">Aquí verás lo que nos escribas y nuestra respuesta.</p>'}`;
-  if (ir === 'mensajes') $('.contacto')?.scrollIntoView({ block: 'center' }); // viene del aviso
+    <h2>Tus consultas</h2>
+    ${!mios ? '<p class="tenue">No se han podido cargar. Prueba más tarde.</p>' : mios.length ? mios.map(fichaConsulta).join('') : '<p class="tenue">Aquí verás lo que nos escribas y nuestras respuestas.</p>'}`;
+  const verConsulta = id => {
+    const c = id === 'mensajes' ? $('.contacto') : $(`.contacto[data-id="${Number(id)}"]`);
+    if (c) { c.open = true; c.scrollIntoView({ block: 'center' }); }
+  };
+  if (ir) verConsulta(ir); // viene del aviso
+  $$('.f-seguir').forEach(fs => fs.onsubmit = async ev => {
+    ev.preventDefault();
+    const b = $('.boton', fs), id = Number(fs.dataset.id); b.disabled = true;
+    try {
+      await rpc('contacto_escribir', { p_id: id, p_texto: fs.texto.value.trim() });
+      aviso('Mensaje enviado');
+      if (ruta()[0] === 'contacto') await pantallaContacto(id);
+    } catch (e) { fallo(e); b.disabled = false; }
+  });
   const f = $('#f-contacto');
   f.motivo.onchange = () => { $('#c-pista').hidden = f.motivo.value !== 'fallo'; };
   f.onsubmit = async ev => {
@@ -1688,8 +1710,7 @@ async function pantallaContacto(ir) {
       await rpc('contactar', { p_motivo: f.motivo.value, p_texto: f.texto.value.trim(), p_version: VERSION });
       if (ruta()[0] !== 'contacto') return aviso('Mensaje enviado');
       aviso('Mensaje enviado. Te avisaremos cuando respondamos.', 4500);
-      await pantallaContacto();
-      $('.contacto')?.scrollIntoView({ block: 'center' });
+      await pantallaContacto('mensajes');
     } catch (e) { fallo(e); b.disabled = false; }
   };
 }

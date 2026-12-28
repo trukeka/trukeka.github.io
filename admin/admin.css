@@ -1,5 +1,5 @@
 /*
-  Trukeka · admin/admin.css · v0.01 · 2026-12-20
+  Trukeka · admin/admin.css · v0.02 · 2026-12-28
   Explicación: estilos propios del panel de administración. Parte de ../estilos.css
   (mismos colores y botones) y añade pestañas, cifras, tablas en tarjetas y filtros.
 */
@@ -33,6 +33,7 @@ body.admin #vista { max-width: 960px; }
 .etiqueta-roja { color: #fff; background: var(--rojo); border-radius: 6px; padding: 0 .4rem; font-size: .8rem; }
 .etiqueta-ocre { color: #fff; background: var(--ocre); border-radius: 6px; padding: 0 .4rem; font-size: .8rem; }
 .motivo { background: var(--hueso); border-left: 3px solid var(--linea); padding: .4rem .6rem; margin: .4rem 0; white-space: pre-wrap; }
+.motivo.mia { border-left-color: var(--salvia); margin-left: 1rem; }
 .chat-admin { max-height: 50vh; overflow: auto; border: 1px solid var(--linea); border-radius: var(--radio); padding: .5rem; margin: .5rem 0; background: var(--hueso); }
 .chat-admin p { margin: .2rem 0 .5rem; }
 .barras li { display: flex; gap: .5rem; align-items: center; }
