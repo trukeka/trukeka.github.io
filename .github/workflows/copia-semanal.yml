@@ -1,19 +1,23 @@
-# Trukeka · .github/workflows/copia-semanal.yml · v0.01 · 2026-12-19
-# Explicación: cada lunes copia la base de datos de Supabase (estructura y datos de los
-# esquemas public y auth) a un repositorio PRIVADO aparte. Solo guarda la última copia:
-# cada semana se sustituye, así lo borrado desaparece de la copia en 7 días como máximo.
+# Trukeka · .github/workflows/copia-semanal.yml · v0.02 · 2026-12-28
+# Explicación: cada día copia la base de datos de Supabase (estructura y datos de los
+# esquemas public y auth) a un repositorio PRIVADO aparte, en una carpeta con la fecha.
+# Guarda los 7 últimos días: al subir la de hoy se quitan las de hace 7 días o más. Cada
+# subida sustituye el historial entero (un solo commit), así las viejas no quedan en él.
+# El archivo conserva el nombre «semanal» para no romper los enlaces ni su historial.
 # Necesita dos secretos en este repositorio (Settings > Secrets and variables > Actions):
 #   SUPABASE_DB_URL: cadena de conexión «Session pooler» de Supabase, con la contraseña.
 #   COPIAS_TOKEN: token de GitHub con permiso de escritura solo en el repo privado de copias.
 # Y una variable (pestaña Variables): COPIAS_REPO, por ejemplo trukeka/copias.
 # Mientras falte algo, la tarea termina sin hacer nada.
-name: Copia semanal de la base
+name: Copia diaria de la base
 on:
   schedule:
-    - cron: '23 4 * * 1'
+    - cron: '23 4 * * *'
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: copia-base
 jobs:
   copia:
     runs-on: ubuntu-latest
@@ -42,14 +46,27 @@ jobs:
         if: steps.conf.outputs.listo == 'si'
         run: |
           set -euo pipefail
-          mkdir copia && cd copia
+          HOY=$(date -u +%F)
+          LIMITE=$(date -u -d "$HOY - 7 days" +%F)
+          URL="https://x-access-token:${TOKEN}@github.com/${REPO}.git"
+          # Si esto falla se para aquí: nunca se sube encima sin tener antes las copias anteriores.
+          git clone -q --depth 1 "$URL" anteriores
+          mkdir -p "copia/$HOY"
+          for d in anteriores/20??-??-??/; do
+            [ -d "$d" ] || continue
+            dia=$(basename "$d")
+            if [[ "$dia" > "$LIMITE" && "$dia" < "$HOY" ]]; then cp -r "$d" copia/; fi
+          done
+          cd "copia/$HOY"
           /usr/lib/postgresql/17/bin/pg_dump "$DB" --schema=public --no-owner --no-privileges -f public.sql
           /usr/lib/postgresql/17/bin/pg_dump "$DB" --schema=auth --data-only --table=auth.users --table=auth.identities -f auth-usuarios.sql
           gzip -9 public.sql auth-usuarios.sql
           date -u +"%Y-%m-%dT%H:%M:%SZ" > fecha.txt
+          cd ..
           git init -q -b main
           git config user.name "copia-trukeka"
           git config user.email "copia-trukeka@users.noreply.github.com"
-          git add . && git commit -qm "Copia $(cat fecha.txt)"
-          git push -qf "https://x-access-token:${TOKEN}@github.com/${REPO}.git" main
-          echo "Copia subida: $(ls -lh *.gz | awk '{print $5, $9}' | tr '\n' ' ')"
+          git add . && git commit -qm "Copia $(cat "$HOY/fecha.txt")"
+          git push -qf "$URL" main
+          echo "Copia subida: $(ls -lh "$HOY"/*.gz | awk '{print $5, $9}' | tr '\n' ' ')"
+          echo "Días guardados: $(ls -d 20* | tr '\n' ' ')"
