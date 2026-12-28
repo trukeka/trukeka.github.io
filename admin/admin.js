@@ -1,5 +1,5 @@
 /*
-  Trukeka · admin/admin.js · v0.08 · 2026-12-28
+  Trukeka · admin/admin.js · v0.09 · 2026-12-28
   Explicación: panel de administración. Entrada con email, contraseña y verificación en
   dos pasos (código de una app de autenticación; sesión propia, separada de la app) y pestañas: resumen, denuncias, usuarios, artículos, préstamos,
   invitaciones, créditos y registro. Todo pasa por funciones admin_* de Supabase, que
@@ -11,6 +11,7 @@
   v0.06: límite de personas durante la prueba, en Invitaciones (necesita supabase/v0.11).
   v0.07: mensajes del formulario de contacto (necesita supabase/v0.12).
   v0.08: se responden desde aquí y la persona lo ve en la app (necesita supabase/v0.13).
+  v0.09: cada consulta es una conversación que se responde y se cierra (necesita supabase/v0.14).
 */
 'use strict';
 
@@ -396,49 +397,63 @@ function resolver(d) {
 
 /* ---------- mensajes de contacto ---------- */
 const MOTIVO_CONTACTO = { duda: 'Duda', fallo: 'Algo no funciona', sugerencia: 'Sugerencia', otro: 'Otro asunto' };
-let verAtendidos = false;
+const ESTADO_CONSULTA = { pendiente: 'Pendientes', respondida: 'Respondidas', cerrada: 'Cerradas' };
+let filtroMensajes = 'pendiente';
+const estadoConsulta = m => m.atendido_en ? 'cerrada' : m.respondida ? 'respondida' : 'pendiente';
 async function contarMensajes() {
   const lista = await rpc('admin_contactos');
-  const n = lista.filter(m => !m.atendido_en).length, el = $('#n-mensajes');
+  const n = lista.filter(m => estadoConsulta(m) === 'pendiente').length, el = $('#n-mensajes');
   el.hidden = !n; el.textContent = n;
   return lista;
 }
+function conversacion(m) {
+  return [m, ...m.mensajes].map(x => `<div class="motivo ${x.de_admin ? 'mia' : ''}"><small class="tenue">${x.de_admin ? 'Trukeka' : esc(m.nombre)} · ${fechaHora(x.creado)}</small>
+${esc(x.texto)}</div>`).join('');
+}
 function responderMensaje(m) {
   hoja(`<h2 style="margin-top:0">Responder a ${esc(m.nombre)}</h2>
-    <div class="motivo">${esc(m.texto)}</div>
+    ${conversacion(m)}
     <label for="respuesta">Tu respuesta</label>
-    <textarea id="respuesta" name="respuesta" rows="6" minlength="3" maxlength="2000" required></textarea>
-    <p class="ayuda">La verá en la app, en Contacto, y le llegará un aviso. No se puede cambiar después.</p>`,
+    <textarea id="respuesta" name="respuesta" rows="5" minlength="3" maxlength="2000" required></textarea>
+    <p class="ayuda">La verá en la app, en Contacto, y le llegará un aviso.</p>`,
   async f => {
     await rpc('admin_contacto_responder', { p_id: m.id, p_respuesta: f.respuesta.value.trim() });
     aviso('Respuesta enviada'); pantallaMensajes().catch(fallo);
   });
 }
+// Antes de cerrar se mira si ha escrito algo nuevo desde que se abrió esta pantalla
+async function cerrarConsulta(m) {
+  const cerrar = !m.atendido_en;
+  if (cerrar) {
+    const ahora = (await rpc('admin_contactos')).find(x => x.id === m.id);
+    if (ahora && ahora.ultimo !== m.ultimo) { aviso('No se ha cerrado: hay un mensaje nuevo', 4500); return pantallaMensajes(); }
+  }
+  await rpc('admin_contacto_atendido', { p_id: m.id, p_atendido: cerrar });
+  await pantallaMensajes();
+}
 async function pantallaMensajes() {
   const lista = await contarMensajes();
-  const pend = lista.filter(m => !m.atendido_en).length;
-  const ver = lista.filter(m => !!m.atendido_en === verAtendidos);
+  const ver = lista.filter(m => estadoConsulta(m) === filtroMensajes);
   vista.innerHTML = `
     <h1>Mensajes</h1>
-    <div class="segmentos">
-      <label><input type="radio" name="fm" value="" ${verAtendidos ? '' : 'checked'}><span>Pendientes (${pend})</span></label>
-      <label><input type="radio" name="fm" value="1" ${verAtendidos ? 'checked' : ''}><span>Atendidos</span></label>
+    <div class="segmentos">${Object.entries(ESTADO_CONSULTA).map(([v, t]) => `
+      <label><input type="radio" name="fm" value="${v}" ${v === filtroMensajes ? 'checked' : ''}><span>${t}</span></label>`).join('')}
     </div>
-    <p class="ayuda">La persona recibe un aviso con tu respuesta y la ve en Contacto. Si no hace falta responder, ciérralo y le saldrá como leído. Se borran un año después.</p>
+    <p class="ayuda">Cierra la consulta cuando esté resuelta. Si la persona vuelve a escribir en ella, se reabre sola. Se borran un año después del último mensaje.</p>
     ${ver.length ? ver.map(m => `<div class="tarjeta ficha">
       <div class="cab"><span class="chip">${MOTIVO_CONTACTO[m.motivo]}</span><b>${esc(m.nombre)}</b></div>
-      <div class="meta">${fechaHora(m.creado)}${m.version ? ` · app ${esc(m.version)}` : ''}${m.atendido_en ? ` · atendido ${fechaHora(m.atendido_en)}` : ''}</div>
-      <div class="motivo">${esc(m.texto)}</div>
-      ${m.respuesta ? `<p class="meta">Tu respuesta:</p><div class="motivo">${esc(m.respuesta)}</div>` : `<div class="botones">
+      <div class="meta">${m.version ? `App ${esc(m.version)}` : ''}${m.atendido_en ? ` · cerrada ${fechaHora(m.atendido_en)}` : ''}</div>
+      ${conversacion(m)}
+      <div class="botones">
         <button class="boton peque" data-responder="${m.id}">Responder</button>
-        <button class="boton secundario peque" data-atender="${m.id}">${m.atendido_en ? 'Volver a pendientes' : 'Cerrar sin responder'}</button>
-      </div>`}</div>`).join('') : '<p class="vacio">No hay mensajes aquí.</p>'}`;
-  $$('[name=fm]').forEach(r => r.onchange = () => { verAtendidos = !!r.value; pantallaMensajes().catch(fallo); });
-  $$('[data-responder]').forEach(b => b.onclick = () => responderMensaje(lista.find(m => m.id === Number(b.dataset.responder))));
-  $$('[data-atender]').forEach(b => b.onclick = async () => {
+        <button class="boton secundario peque" data-cerrar="${m.id}">${m.atendido_en ? 'Reabrir' : 'Cerrar'}</button>
+      </div></div>`).join('') : '<p class="vacio">No hay consultas aquí.</p>'}`;
+  const consulta = id => lista.find(m => m.id === Number(id));
+  $$('[name=fm]').forEach(r => r.onchange = () => { filtroMensajes = r.value; pantallaMensajes().catch(fallo); });
+  $$('[data-responder]').forEach(b => b.onclick = () => responderMensaje(consulta(b.dataset.responder)));
+  $$('[data-cerrar]').forEach(b => b.onclick = async () => {
     b.disabled = true;
-    try { await rpc('admin_contacto_atendido', { p_id: Number(b.dataset.atender), p_atendido: !verAtendidos }); await pantallaMensajes(); }
-    catch (e) { fallo(e); b.disabled = false; }
+    try { await cerrarConsulta(consulta(b.dataset.cerrar)); } catch (e) { fallo(e); b.disabled = false; }
   });
 }
 
