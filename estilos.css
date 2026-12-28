@@ -1,5 +1,5 @@
 /*
-  Trukeka · estilos.css · v0.05 · 2026-12-25
+  Trukeka · estilos.css · v0.06 · 2026-12-28
   Explicación: estilos de la app. Colores apagados (hueso, carbón, salvia), tarjetas
   planas con borde fino, tipografía del sistema y botones grandes para el pulgar.
   v0.02: casilla de aceptación del alta y enlaces legales.
@@ -209,3 +209,8 @@ details summary { cursor: pointer; color: var(--salvia-osc); padding: .4rem 0; }
 /* Cuenta suspendida */
 #franja { background: #F3E3E1; color: var(--carbon); border-bottom: 1px solid var(--linea); padding: .6rem 1rem; font-size: .9rem; text-align: center; }
 #franja a { color: var(--rojo); font-weight: 600; }
+
+/* Mensajes de contacto con su respuesta */
+.contacto p { margin: .3rem 0; }
+.contacto .texto { white-space: pre-wrap; overflow-wrap: anywhere; }
+.contacto .respuesta { border-left: 3px solid var(--salvia); padding-left: .7rem; margin-top: .7rem; }

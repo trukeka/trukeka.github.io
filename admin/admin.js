@@ -1,5 +1,5 @@
 /*
-  Trukeka · admin/admin.js · v0.07 · 2026-12-27
+  Trukeka · admin/admin.js · v0.08 · 2026-12-28
   Explicación: panel de administración. Entrada con email, contraseña y verificación en
   dos pasos (código de una app de autenticación; sesión propia, separada de la app) y pestañas: resumen, denuncias, usuarios, artículos, préstamos,
   invitaciones, créditos y registro. Todo pasa por funciones admin_* de Supabase, que
@@ -9,7 +9,8 @@
   v0.03: lista de espera para entrar (emails de quien espera a que se abra el registro) en Invitaciones.
   v0.05: ojo para ver la contraseña.
   v0.06: límite de personas durante la prueba, en Invitaciones (necesita supabase/v0.11).
-  v0.07: mensajes del formulario de contacto, que se responden por email (necesita supabase/v0.12).
+  v0.07: mensajes del formulario de contacto (necesita supabase/v0.12).
+  v0.08: se responden desde aquí y la persona lo ve en la app (necesita supabase/v0.13).
 */
 'use strict';
 
@@ -402,11 +403,16 @@ async function contarMensajes() {
   el.hidden = !n; el.textContent = n;
   return lista;
 }
-// Abre el correo con la respuesta empezada y el mensaje original citado
-function enlaceRespuesta(m) {
-  const cita = (m.texto.length > 600 ? m.texto.slice(0, 600) + '…' : m.texto).split('\n').map(l => '> ' + l).join('\n');
-  const cuerpo = `Hola, ${m.nombre}:\n\n\n\nUn saludo.\nTrukeka\n\nTu mensaje del ${fecha(m.creado)}:\n${cita}`;
-  return `mailto:${encodeURIComponent(m.email).replace('%40', '@')}?subject=${encodeURIComponent('Tu mensaje a Trukeka')}&body=${encodeURIComponent(cuerpo.replace(/\n/g, '\r\n'))}`;
+function responderMensaje(m) {
+  hoja(`<h2 style="margin-top:0">Responder a ${esc(m.nombre)}</h2>
+    <div class="motivo">${esc(m.texto)}</div>
+    <label for="respuesta">Tu respuesta</label>
+    <textarea id="respuesta" name="respuesta" rows="6" minlength="3" maxlength="2000" required></textarea>
+    <p class="ayuda">La verá en la app, en Contacto, y le llegará un aviso. No se puede cambiar después.</p>`,
+  async f => {
+    await rpc('admin_contacto_responder', { p_id: m.id, p_respuesta: f.respuesta.value.trim() });
+    aviso('Respuesta enviada'); pantallaMensajes().catch(fallo);
+  });
 }
 async function pantallaMensajes() {
   const lista = await contarMensajes();
@@ -418,16 +424,17 @@ async function pantallaMensajes() {
       <label><input type="radio" name="fm" value="" ${verAtendidos ? '' : 'checked'}><span>Pendientes (${pend})</span></label>
       <label><input type="radio" name="fm" value="1" ${verAtendidos ? 'checked' : ''}><span>Atendidos</span></label>
     </div>
-    <p class="ayuda">«Responder» abre tu correo. Comprueba que sale desde la cuenta de Trukeka y no desde la tuya; al terminar, marca el mensaje como atendido. Se borra un año después.</p>
+    <p class="ayuda">La persona recibe un aviso con tu respuesta y la ve en Contacto. Si no hace falta responder, ciérralo y le saldrá como leído. Se borran un año después.</p>
     ${ver.length ? ver.map(m => `<div class="tarjeta ficha">
       <div class="cab"><span class="chip">${MOTIVO_CONTACTO[m.motivo]}</span><b>${esc(m.nombre)}</b></div>
-      <div class="meta">${fechaHora(m.creado)} · ${esc(m.email || 'sin email')}${m.version ? ` · app ${esc(m.version)}` : ''}${m.atendido_en ? ` · atendido ${fechaHora(m.atendido_en)}` : ''}</div>
+      <div class="meta">${fechaHora(m.creado)}${m.version ? ` · app ${esc(m.version)}` : ''}${m.atendido_en ? ` · atendido ${fechaHora(m.atendido_en)}` : ''}</div>
       <div class="motivo">${esc(m.texto)}</div>
-      <div class="botones">
-        ${m.email ? `<a class="boton peque" href="${esc(enlaceRespuesta(m))}">Responder</a>` : ''}
-        <button class="boton secundario peque" data-atender="${m.id}">${m.atendido_en ? 'Volver a pendientes' : 'Marcar atendido'}</button>
-      </div></div>`).join('') : '<p class="vacio">No hay mensajes aquí.</p>'}`;
+      ${m.respuesta ? `<p class="meta">Tu respuesta:</p><div class="motivo">${esc(m.respuesta)}</div>` : `<div class="botones">
+        <button class="boton peque" data-responder="${m.id}">Responder</button>
+        <button class="boton secundario peque" data-atender="${m.id}">${m.atendido_en ? 'Volver a pendientes' : 'Cerrar sin responder'}</button>
+      </div>`}</div>`).join('') : '<p class="vacio">No hay mensajes aquí.</p>'}`;
   $$('[name=fm]').forEach(r => r.onchange = () => { verAtendidos = !!r.value; pantallaMensajes().catch(fallo); });
+  $$('[data-responder]').forEach(b => b.onclick = () => responderMensaje(lista.find(m => m.id === Number(b.dataset.responder))));
   $$('[data-atender]').forEach(b => b.onclick = async () => {
     b.disabled = true;
     try { await rpc('admin_contacto_atendido', { p_id: Number(b.dataset.atender), p_atendido: !verAtendidos }); await pantallaMensajes(); }

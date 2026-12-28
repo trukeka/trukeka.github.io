@@ -1,5 +1,5 @@
 /*
-  Trukeka · app.js · v0.26 · 2026-12-27
+  Trukeka · app.js · v0.27 · 2026-12-28
   Explicación: lógica de la app. Enrutado por #, pantallas (catálogo, ficha, publicar,
   préstamos, bandeja, chat, avisos, perfil, cuenta) y llamadas a Supabase.
   v0.10: mínimos para la prueba. Aceptar normas y privacidad (18+) al crear la cuenta,
@@ -32,12 +32,14 @@
   Los códigos de invitación salen del Perfil a su propia pantalla (#/invitar): crear,
   activos e histórico. Un solo código activo por persona.
   v0.26: formulario de contacto (#/contacto). Los mensajes llegan al panel de
-  administración y se responden por email (necesita supabase/v0.12).
+  administración (necesita supabase/v0.12).
+  v0.27: en Contacto se ven los mensajes enviados y su respuesta, que llega con un aviso
+  (necesita supabase/v0.13).
 */
 'use strict';
 
-const VERSION = 'v0.26';
-const NORMAS = 'v5 2026-12-27'; // versión de normas y privacidad que se acepta en el alta
+const VERSION = 'v0.27';
+const NORMAS = 'v6 2026-12-28'; // versión de normas y privacidad que se acepta en el alta
 const CONSENTIMIENTO_AVISO = 'aviso v1 2026-12-24'; // versión del texto de la lista de espera para entrar
 const CONTACTO = (TRUKEKA.CONTACTO || '').trim();
 // Enlace del correo de recuperación: Supabase vuelve con #access_token=…&type=recovery o, si
@@ -419,7 +421,7 @@ function enrutar() {
     catalogo: pantallaCatalogo, articulo: () => pantallaArticulo(id), publicar: () => pantallaPublicar(null),
     editar: () => pantallaPublicar(id), prestamos: pantallaPrestamos, bandeja: pantallaBandeja,
     chat: () => pantallaChat(id), avisos: pantallaAvisos, perfil: () => pantallaPerfil(id),
-    cuenta: pantallaCuenta, creditos: pantallaCreditos, invitar: pantallaInvitar, contacto: pantallaContacto,
+    cuenta: pantallaCuenta, creditos: pantallaCreditos, invitar: pantallaInvitar, contacto: () => pantallaContacto(id),
     'enlace-caducado': pantallaEnlaceCaducado,
   };
   (pantallas[r] || pantallaCatalogo)().catch(fallo);
@@ -1656,8 +1658,8 @@ async function pantallaInvitar() {
 
 /* ---------- contacto ---------- */
 const MOTIVOS_CONTACTO = { duda: 'Tengo una duda', fallo: 'Algo no funciona', sugerencia: 'Tengo una sugerencia', otro: 'Otro asunto' };
-async function pantallaContacto() {
-  const email = E.sesion?.user?.email || '';
+async function pantallaContacto(ir) {
+  const mios = await rpc('mis_contactos').catch(e => { console.warn(e); return null; }); // null = no se han podido leer
   vista.innerHTML = `
     <h1>Contacto</h1>
     <form id="f-contacto">
@@ -1666,10 +1668,17 @@ async function pantallaContacto() {
       <label for="c-texto">Mensaje</label>
       <textarea id="c-texto" name="texto" rows="6" minlength="3" maxlength="2000" required></textarea>
       <p class="ayuda" id="c-pista" hidden>Cuéntanos qué hacías y qué ha pasado.</p>
-      <p class="ayuda">Te responderemos a <b>${esc(email)}</b>, normalmente en 7 días. Mira también en spam.</p>
+      <p class="ayuda">Te responderemos aquí mismo, normalmente en 7 días, y te llegará un aviso.</p>
       <div class="botones"><button class="boton ancho">Enviar</button></div>
     </form>
-    <p class="ayuda">Para avisar de un artículo, una persona o una conversación, usa su botón «Denunciar».${CONTACTO ? ` Si lo prefieres, escribe a <a href="mailto:${esc(CONTACTO)}">${esc(CONTACTO)}</a>.` : ''} <a href="legal/privacidad.html">Privacidad</a></p>`;
+    <p class="ayuda">Para avisar de un artículo, una persona o una conversación, usa su botón «Denunciar».${CONTACTO ? ` Si lo prefieres, escribe a <a href="mailto:${esc(CONTACTO)}">${esc(CONTACTO)}</a>.` : ''} <a href="legal/privacidad.html">Privacidad</a></p>
+    <h2>Tus mensajes</h2>
+    ${!mios ? '<p class="tenue">No se han podido cargar. Prueba más tarde.</p>' : mios.length ? mios.map(m => `<div class="tarjeta contacto">
+      <p><span class="chip">${m.respuesta ? 'Respondido' : m.atendido_en ? 'Leído' : 'Pendiente'}</span> <b>${MOTIVOS_CONTACTO[m.motivo]}</b> <small class="tenue">${fechaHora(m.creado)}</small></p>
+      <p class="texto">${esc(m.texto)}</p>
+      ${m.respuesta ? `<div class="respuesta"><small class="tenue">Trukeka · ${fechaHora(m.atendido_en)}</small><p class="texto">${esc(m.respuesta)}</p></div>` : ''}
+    </div>`).join('') : '<p class="tenue">Aquí verás lo que nos escribas y nuestra respuesta.</p>'}`;
+  if (ir === 'mensajes') $('.contacto')?.scrollIntoView({ block: 'center' }); // viene del aviso
   const f = $('#f-contacto');
   f.motivo.onchange = () => { $('#c-pista').hidden = f.motivo.value !== 'fallo'; };
   f.onsubmit = async ev => {
@@ -1678,9 +1687,9 @@ async function pantallaContacto() {
     try {
       await rpc('contactar', { p_motivo: f.motivo.value, p_texto: f.texto.value.trim(), p_version: VERSION });
       if (ruta()[0] !== 'contacto') return aviso('Mensaje enviado');
-      vista.innerHTML = `<h1>Mensaje enviado</h1><div class="tarjeta"><p>Gracias por escribirnos. Te responderemos a <b>${esc(email)}</b>.</p></div>
-        <div class="botones"><a class="boton secundario ancho" href="#/cuenta">Volver al perfil</a></div>`;
-      window.scrollTo(0, 0);
+      aviso('Mensaje enviado. Te avisaremos cuando respondamos.', 4500);
+      await pantallaContacto();
+      $('.contacto')?.scrollIntoView({ block: 'center' });
     } catch (e) { fallo(e); b.disabled = false; }
   };
 }
